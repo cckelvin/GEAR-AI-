@@ -203,10 +203,20 @@ const getOpenRouterKeyPool = (req) => {
   return validFormat.slice(0, 3);
 };
 
-// Default NVIDIA Nemotron models available via OpenRouter
+// Supported free OpenRouter models
+const OPENROUTER_FREE_MODELS = {
+  'glm-5.3': 'z-ai/glm-5.3:free',
+  'nemotron-3-ultra': 'nvidia/nemotron-3-ultra-550b-a55b:free',
+  'nemotron-3.5-super-vl': 'nvidia/nemotron-3.5-super-vl:free',
+  'intellect-4': 'prime-intellect/intellect-4:free',
+  'flint-1.1': 'recursive/flint-v1.1:free',
+  'gemma-4-31b': 'google/gemma-4-31b-it:free',
+  'particle-1': 'particle-ai/particle-1:free',
+};
+
 const NVIDIA_MODELS = {
-  ultra: 'nvidia/nemotron-3-ultra-550b-a55b:free',
-  vision: 'nvidia/nemotron-3.5-super-vl:free',
+  ultra: OPENROUTER_FREE_MODELS['nemotron-3-ultra'],
+  vision: OPENROUTER_FREE_MODELS['nemotron-3.5-super-vl'],
   lightning: 'nvidia/nemotron-3.5-lightning:free',
 };
 
@@ -214,20 +224,37 @@ const getOpenRouterModelCandidates = (requestedModel, options = {}) => {
   const envModel = getDynamicEnv(['OPENROUTER_MODEL', 'VITE_OPENROUTER_MODEL']);
   const candidates = [];
 
-  if (requestedModel && typeof requestedModel === 'string' && requestedModel.includes('/')) {
-    candidates.push(requestedModel.trim());
+  if (requestedModel && typeof requestedModel === 'string') {
+    const trimmed = requestedModel.trim();
+    if (OPENROUTER_FREE_MODELS[trimmed]) {
+      candidates.push(OPENROUTER_FREE_MODELS[trimmed]);
+    } else if (trimmed === 'ionic') {
+      candidates.push(OPENROUTER_FREE_MODELS['nemotron-3-ultra']);
+    } else if (trimmed === 'iconic') {
+      candidates.push(OPENROUTER_FREE_MODELS['glm-5.3']);
+    } else if (trimmed.includes('/')) {
+      candidates.push(trimmed);
+    }
   }
+
+  if (options?.hasImages && !candidates.includes(NVIDIA_MODELS.vision)) {
+    candidates.unshift(NVIDIA_MODELS.vision);
+  }
+
   if (envModel && envModel.includes('/')) {
     candidates.push(envModel);
   }
 
-  if (options?.hasImages) {
-    candidates.push(NVIDIA_MODELS.vision, NVIDIA_MODELS.ultra, NVIDIA_MODELS.lightning);
-  } else if (requestedModel === 'ionic') {
-    candidates.push(NVIDIA_MODELS.ultra, NVIDIA_MODELS.vision, NVIDIA_MODELS.lightning);
-  } else {
-    candidates.push(NVIDIA_MODELS.lightning, NVIDIA_MODELS.ultra, NVIDIA_MODELS.vision);
-  }
+  candidates.push(
+    OPENROUTER_FREE_MODELS['glm-5.3'],
+    OPENROUTER_FREE_MODELS['nemotron-3-ultra'],
+    OPENROUTER_FREE_MODELS['nemotron-3.5-super-vl'],
+    OPENROUTER_FREE_MODELS['intellect-4'],
+    OPENROUTER_FREE_MODELS['flint-1.1'],
+    OPENROUTER_FREE_MODELS['gemma-4-31b'],
+    OPENROUTER_FREE_MODELS['particle-1'],
+    NVIDIA_MODELS.lightning
+  );
 
   return Array.from(new Set(candidates.filter(Boolean)));
 };

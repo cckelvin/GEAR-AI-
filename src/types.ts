@@ -27,11 +27,19 @@ export type FileData = {
   content: string;
 };
 
-export type AIModel = 'ionic' | 'iconic';
+export type AIModel =
+  | 'glm-5.3'
+  | 'nemotron-3-ultra'
+  | 'nemotron-3.5-super-vl'
+  | 'intellect-4'
+  | 'flint-1.1'
+  | 'gemma-4-31b'
+  | 'particle-1';
 
 export interface AIModelConfig {
   id: AIModel;
   name: string;
+  openrouterId: string;
   codename: string;
   badge: string;
   tagline: string;
@@ -43,5 +51,5 @@ export interface AIModelConfig {
   accentBorder: string;
   strengths: string[];
   bestFor: string;
+  supportsVision?: boolean;
 }
-

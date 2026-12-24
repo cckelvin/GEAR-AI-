@@ -28,7 +28,7 @@ import {
   Braces
 } from 'lucide-react';
 import { Space, AIModel } from '../types';
-import { AI_MODELS } from '../data/extensions';
+import { AI_MODEL_LIST } from '../data/extensions';
 import { refreshPublicConfig } from '../lib/turso';
 
 interface SettingsPageProps {
@@ -297,108 +297,59 @@ export default function SettingsPage({
               <div>
                 <h2 className="text-xs font-black uppercase tracking-widest text-white flex items-center gap-2">
                   <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-                  Active Full Project Builder Engine
+                  Active AI Model
                 </h2>
                 <p className="text-xs text-neutral-400 mt-1">
-                  Choose between two high-capacity full project builders. Both are engineered to scaffold, write, and verify multi-file Vite, Python 3.11, and Node.js projects.
+                  Pick your default free model via OpenRouter. You can also switch quickly anytime from the model selector box in the editor and chat bar.
                 </p>
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 mt-2">
-              {/* Model 1: Ionic */}
-              <div
-                onClick={() => handleModelChange('ionic')}
-                className={`p-5 rounded-2xl border transition-all cursor-pointer text-left relative ${
-                  activeModel === 'ionic'
-                    ? 'bg-neutral-900 border-amber-500 ring-1 ring-amber-500/40 shadow-lg shadow-amber-500/5'
-                    : 'bg-neutral-950 border-neutral-800 hover:border-neutral-700 opacity-80 hover:opacity-100'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2">
-                    <span className="p-1 px-2.5 bg-amber-950/80 border border-amber-600/50 rounded-full text-[9px] font-black text-amber-300 uppercase tracking-widest flex items-center gap-1.5">
-                      <Zap className="w-3 h-3 text-amber-400 fill-amber-400" />
-                      DEEP ARCHITECT
-                    </span>
-                    <span className="p-1 px-2 bg-neutral-800 border border-neutral-700 rounded-full text-[9px] font-mono text-neutral-300 uppercase tracking-wider">
-                      High-Capacity Reasoning
-                    </span>
-                  </div>
-                  {activeModel === 'ionic' ? (
-                    <div className="flex items-center gap-1 text-amber-400 text-xs font-bold font-mono">
-                      <Check className="w-4 h-4 text-amber-400" />
-                      <span>Active</span>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-2">
+              {AI_MODEL_LIST.map((m) => {
+                const isSelected = activeModel === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => handleModelChange(m.id)}
+                    style={
+                      isSelected
+                        ? { borderColor: m.accentBorder, backgroundColor: m.accentBg }
+                        : undefined
+                    }
+                    className={`p-4 rounded-2xl border transition-all cursor-pointer text-left ${
+                      isSelected
+                        ? 'shadow-lg'
+                        : 'bg-neutral-950 border-neutral-800 hover:border-neutral-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border"
+                        style={{
+                          color: m.color,
+                          borderColor: m.accentBorder,
+                          backgroundColor: m.accentBg,
+                        }}
+                      >
+                        {m.badge}
+                      </span>
+                      {isSelected ? (
+                        <span className="flex items-center gap-1 text-[11px] font-bold" style={{ color: m.color }}>
+                          <Check className="w-3.5 h-3.5" />
+                          Active
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-mono text-neutral-500">Select</span>
+                      )}
                     </div>
-                  ) : (
-                    <span className="text-[10px] font-mono text-neutral-500 hover:text-neutral-300">Click to Select</span>
-                  )}
-                </div>
-                <h3 className="text-sm font-black tracking-tight text-white flex items-center gap-1.5">
-                  Ionic — Deep Architecture Full Website Builder
-                </h3>
-                <p className="text-xs mt-1.5 text-neutral-300 leading-relaxed">
-                  High-capacity reasoning engine engineered for complete multi-file website development across HTML5, CSS3, JavaScript, and JSON. Excels at complex UI architectures, interactive DOM manipulation, data modeling, and clean project structures.
-                </p>
-                <div className="mt-3 pt-3 border-t border-neutral-800 flex flex-wrap gap-1.5">
-                  <span className="text-[9px] font-mono px-2 py-0.5 rounded bg-neutral-950 border border-neutral-800 text-amber-200">
-                    • HTML5 & Semantic Web
-                  </span>
-                  <span className="text-[9px] font-mono px-2 py-0.5 rounded bg-neutral-950 border border-neutral-800 text-amber-200">
-                    • CSS3 & Responsive Layouts
-                  </span>
-                  <span className="text-[9px] font-mono px-2 py-0.5 rounded bg-neutral-950 border border-neutral-800 text-amber-200">
-                    • Modern JavaScript (ESM) & JSON
-                  </span>
-                </div>
-              </div>
-
-              {/* Model 2: Iconic */}
-              <div
-                onClick={() => handleModelChange('iconic')}
-                className={`p-5 rounded-2xl border transition-all cursor-pointer text-left relative ${
-                  activeModel === 'iconic'
-                    ? 'bg-neutral-900 border-blue-500 ring-1 ring-blue-500/40 shadow-lg shadow-blue-500/5'
-                    : 'bg-neutral-950 border-neutral-800 hover:border-neutral-700 opacity-80 hover:opacity-100'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-3">
-                  <div className="flex items-center gap-2">
-                    <span className="p-1 px-2.5 bg-blue-950/80 border border-blue-600/50 rounded-full text-[9px] font-black text-blue-300 uppercase tracking-widest flex items-center gap-1.5">
-                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
-                      SPEED ENGINE
-                    </span>
-                    <span className="p-1 px-2 bg-neutral-800 border border-neutral-700 rounded-full text-[9px] font-mono text-neutral-300 uppercase tracking-wider">
-                      Speculative Speed
-                    </span>
-                  </div>
-                  {activeModel === 'iconic' ? (
-                    <div className="flex items-center gap-1 text-blue-400 text-xs font-bold font-mono">
-                      <Check className="w-4 h-4 text-blue-400" />
-                      <span>Active</span>
-                    </div>
-                  ) : (
-                    <span className="text-[10px] font-mono text-neutral-500 hover:text-neutral-300">Click to Select</span>
-                  )}
-                </div>
-                <h3 className="text-sm font-black tracking-tight text-white flex items-center gap-1.5">
-                  Iconic — Compound Speed Website Builder
-                </h3>
-                <p className="text-xs mt-1.5 text-neutral-300 leading-relaxed">
-                  Ultra-low latency compound AI engine with speculative inference and specialized sub-agents. Delivers sub-second multi-token file generation, instant surgical patching, and live preview updates.
-                </p>
-                <div className="mt-3 pt-3 border-t border-neutral-800 flex flex-wrap gap-1.5">
-                  <span className="text-[9px] font-mono px-2 py-0.5 rounded bg-neutral-950 border border-neutral-800 text-blue-200">
-                    • Instant HTML/CSS/JS Scaffolding
-                  </span>
-                  <span className="text-[9px] font-mono px-2 py-0.5 rounded bg-neutral-950 border border-neutral-800 text-blue-200">
-                    • Real-Time Surgical Patching
-                  </span>
-                  <span className="text-[9px] font-mono px-2 py-0.5 rounded bg-neutral-950 border border-neutral-800 text-blue-200">
-                    • Live Website Preview
-                  </span>
-                </div>
-              </div>
+                    <h3 className="text-sm font-bold text-white">{m.name}</h3>
+                    <p className="text-xs text-neutral-300 mt-1">{m.tagline}</p>
+                    <p className="text-[10px] font-mono text-neutral-500 mt-2 truncate">{m.openrouterId}</p>
+                  </button>
+                );
+              })}
             </div>
           </div>
 

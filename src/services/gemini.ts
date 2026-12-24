@@ -1,19 +1,23 @@
 import { AIModel, FileData } from "../types";
+import { AI_MODELS, AI_MODEL_LIST, DEFAULT_AI_MODEL, resolveAIModelId } from "../data/extensions";
 
-const NVIDIA_OPENROUTER_MODELS = {
-  ultra: 'nvidia/nemotron-3-ultra-550b-a55b:free',
-  vision: 'nvidia/nemotron-3.5-super-vl:free',
-  lightning: 'nvidia/nemotron-3.5-lightning:free',
-};
+function getOpenRouterModelCandidates(activeModel: AIModel, hasImages: boolean): string[] {
+  const resolved = resolveAIModelId(activeModel);
+  const selected = AI_MODELS[resolved];
+  const ordered: string[] = [];
 
-function getNvidiaModelCandidates(activeModel: AIModel, hasImages: boolean): string[] {
-  if (hasImages) {
-    return [NVIDIA_OPENROUTER_MODELS.vision, NVIDIA_OPENROUTER_MODELS.ultra, NVIDIA_OPENROUTER_MODELS.lightning];
+  if (hasImages && !selected?.supportsVision) {
+    ordered.push('nvidia/nemotron-3.5-super-vl:free');
   }
-  if (activeModel === 'ionic') {
-    return [NVIDIA_OPENROUTER_MODELS.ultra, NVIDIA_OPENROUTER_MODELS.vision, NVIDIA_OPENROUTER_MODELS.lightning];
+  if (selected?.openrouterId) {
+    ordered.push(selected.openrouterId);
   }
-  return [NVIDIA_OPENROUTER_MODELS.lightning, NVIDIA_OPENROUTER_MODELS.ultra, NVIDIA_OPENROUTER_MODELS.vision];
+  for (const m of AI_MODEL_LIST) {
+    if (!ordered.includes(m.openrouterId)) {
+      ordered.push(m.openrouterId);
+    }
+  }
+  return ordered;
 }
 
 function normalizeOpenRouterKey(raw: string | null | undefined): string {
@@ -263,9 +267,8 @@ export async function generateCodeResponseStream(
   envVars?: { name: string, value: string }[],
   spaceInfo?: { spaceId?: string, spaceName?: string }
 ): Promise<AsyncIterable<{ text: string }>> {
-  const activeModel = settings?.activeModel || 'iconic';
-  // Target model is 'ionic' (Gemini 3 Flash) or 'iconic' (Gemini 3.1 Flash Lite main, Gemini 3.5 Flash Lite fallback)
-  const targetModel = activeModel;
+  const activeModel = resolveAIModelId(settings?.activeModel || DEFAULT_AI_MODEL);
+  const targetModel = AI_MODELS[activeModel].openrouterId;
 
   let contextPrompt = prompt;
   if (files && files.length > 0) {
@@ -324,7 +327,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
   messagesPayload.push({ role: 'user', content: contextPrompt });
 
   const hasImages = Boolean(images && images.length > 0);
-  const nvidiaModels = getNvidiaModelCandidates(targetModel, hasImages);
+  const nvidiaModels = getOpenRouterModelCandidates(activeModel, hasImages);
 
   // 1. Try server streaming endpoint with OpenRouter 3-key NVIDIA pool
   let lastServerError = '';
@@ -471,7 +474,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
 
   // 3. Direct client fallback with effectiveGeminiKey if OpenRouter keys not available
   if (effectiveGeminiKey) {
-    const directModels = activeModel === 'ionic'
+    const directModels = (activeModel === 'nemotron-3-ultra' || activeModel === 'intellect-4')
       ? ['gemini-3.8-flash', 'gemini-3.1-pro-preview']
       : ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 
@@ -549,8 +552,8 @@ export async function generateCodeResponse(
   envVars?: { name: string, value: string }[],
   spaceInfo?: { spaceId?: string, spaceName?: string }
 ): Promise<string> {
-  const activeModel = settings?.activeModel || 'iconic';
-  const targetModel = activeModel;
+  const activeModel = resolveAIModelId(settings?.activeModel || DEFAULT_AI_MODEL);
+  const targetModel = AI_MODELS[activeModel].openrouterId;
 
   let contextPrompt = prompt;
   if (files && files.length > 0) {
@@ -609,7 +612,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
   messagesPayload.push({ role: 'user', content: contextPrompt });
 
   const hasImages = Boolean(images && images.length > 0);
-  const nvidiaModels = getNvidiaModelCandidates(targetModel, hasImages);
+  const nvidiaModels = getOpenRouterModelCandidates(activeModel, hasImages);
 
   // 1. Try server generate endpoint with OpenRouter 3-key NVIDIA pool
   let lastServerError = '';
@@ -696,7 +699,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
 
   // 3. Direct client fallback with effectiveGeminiKey
   if (effectiveGeminiKey) {
-    const directModels = activeModel === 'ionic'
+    const directModels = (activeModel === 'nemotron-3-ultra' || activeModel === 'intellect-4')
       ? ['gemini-3.8-flash', 'gemini-3.1-pro-preview']
       : ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 

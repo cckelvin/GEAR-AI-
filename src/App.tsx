@@ -93,7 +93,7 @@ import Markdown from 'react-markdown';
 import { generateCodeResponse, generateCodeResponseStream, applySurgicalPatch } from './services/gemini';
 import { getIsTursoConfigured, refreshPublicConfig, tursoFetch, getAuthToken, setAuthToken } from './lib/turso';
 import { Message, Space, FileData, AIModel } from './types';
-import { AI_MODELS } from './data/extensions';
+import { AI_MODELS, AI_MODEL_LIST, resolveAIModelId } from './data/extensions';
 import LandingPage from './components/LandingPage';
 import AuthPage from './components/AuthPage';
 import IntegrationsPage from './components/IntegrationsPage';
@@ -110,6 +110,7 @@ import TeamsPage from './components/TeamsPage';
 import MarketPage from './components/MarketPage';
 import AccountPage from './components/AccountPage';
 import AiMessageItem from './components/AiMessageItem';
+import ModelSelector from './components/ModelSelector';
 import PhysicalBrushEditor, { InspectedElementData } from './components/PhysicalBrushEditor';
 import GitHubPushModal from './components/GitHubPushModal';
 import { InstallPopupNotification } from './components/InstallPopupNotification';
@@ -158,7 +159,7 @@ export default function App() {
   const [isLeftMenuOpen, setIsLeftMenuOpen] = useState(false);
   const [learningMode, setLearningMode] = useState(false);
   const [activeModel, setActiveModel] = useState<AIModel>(() => {
-    return (localStorage.getItem('gear_active_model') as AIModel) || 'iconic';
+    return resolveAIModelId(localStorage.getItem('gear_active_model'));
   });
   const [diagnosticStatus, setDiagnosticStatus] = useState<string | null>(null);
 
@@ -1287,7 +1288,7 @@ document.addEventListener('DOMContentLoaded', () => {
         ...prev,
         {
           command: cmd,
-          output: `Active Model: ${activeModel.toUpperCase()}\n  • ionic: Deep Architecture Web Builder\n  • iconic: High-Speed Web Builder`,
+          output: `Active Model: ${AI_MODELS[activeModel]?.name || activeModel}\n${AI_MODEL_LIST.map(m => `  • ${m.name}: ${m.tagline}`).join('\n')}`,
           time
         }
       ]);
@@ -2853,7 +2854,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (session?.user?.id) {
-        await logUsageToTurso('iconic');
+        await logUsageToTurso(activeModel);
       }
 
     } catch (error: any) {
@@ -3325,34 +3326,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
 
-                  {/* Model Switcher Pill */}
-                  <button
-                    onClick={() => {
-                      const next = activeModel === 'ionic' ? 'iconic' : 'ionic';
-                      setActiveModel(next);
-                      localStorage.setItem('gear_active_model', next);
+                  {/* Model Selector Dropdown */}
+                  <ModelSelector
+                    activeModel={activeModel}
+                    onSelectModel={(model) => {
+                      setActiveModel(model);
+                      localStorage.setItem('gear_active_model', model);
                     }}
-                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all flex items-center gap-1.5 border cursor-pointer ${
-                      activeModel === 'ionic'
-                        ? 'bg-amber-950/70 border-amber-600/60 text-amber-300 hover:bg-amber-900/70'
-                        : 'bg-blue-950/70 border-blue-600/60 text-blue-300 hover:bg-blue-900/70'
-                    }`}
-                    title={`Active Engine: ${activeModel === 'ionic' ? 'Ionic (Gemini 3 Flash)' : 'Iconic (Gemini 3.1 Flash Lite / 3.5 Flash Lite fallback)'}. Click to switch.`}
-                  >
-                    {activeModel === 'ionic' ? (
-                      <>
-                        <Zap className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-                        <span className="font-mono">ionic</span>
-                        <span className="text-[9px] px-1 py-0.2 bg-amber-900/80 rounded text-amber-200">gemini 3</span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
-                        <span className="font-mono">iconic</span>
-                        <span className="text-[9px] px-1 py-0.2 bg-blue-900/80 rounded text-blue-200">gemini 3.1</span>
-                      </>
-                    )}
-                  </button>
+                    variant="toolbar"
+                    direction="down"
+                    align="right"
+                  />
 
                   {/* Engine Status Indicator */}
                   <div
@@ -4632,40 +4616,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
               {/* Active Model Indicator & Extensions Quick Trigger */}
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = activeModel === 'ionic' ? 'iconic' : 'ionic';
-                    setActiveModel(next);
-                    localStorage.setItem('gear_active_model', next);
+                <ModelSelector
+                  activeModel={activeModel}
+                  onSelectModel={(model) => {
+                    setActiveModel(model);
+                    localStorage.setItem('gear_active_model', model);
                   }}
-                  id="chat-active-model-pill"
-                  className={`px-2.5 py-0.5 border rounded-full text-[8px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm cursor-pointer transition-all ${
-                    activeModel === 'ionic'
-                      ? 'border-amber-500/60 bg-amber-950/80 text-amber-300 hover:bg-amber-900/80'
-                      : 'border-blue-500/60 bg-blue-950/80 text-blue-300 hover:bg-blue-900/80'
-                  }`}
-                  title={`Click to toggle: ${activeModel === 'ionic' ? 'Ionic (Gemini 3 Flash)' : 'Iconic (Gemini 3.1 Flash Lite / 3.5 Flash Lite fallback)'}`}
-                >
-                  {activeModel === 'ionic' ? (
-                    <>
-                      <Zap className="w-2.5 h-2.5 text-amber-400 fill-amber-400" />
-                      <span>IONIC • GEMINI 3 FLASH</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
-                      <span>ICONIC • GEMINI 3.1 FLASH LITE</span>
-                    </>
-                  )}
-                </button>
+                  variant="pill"
+                  direction="up"
+                  align="right"
+                />
 
                 <div
                   className="px-2 py-0.5 border rounded-full text-[8px] font-black uppercase tracking-wider flex items-center gap-1 shadow-sm border-emerald-500/40 bg-emerald-950/60 text-emerald-300"
-                  title="Gemini AI Secret Key Connected"
+                  title="OpenRouter Free Model Pool Active"
                 >
                   <Key className="w-2.5 h-2.5" />
-                  <span>GEMINI ENGINE ACTIVE</span>
+                  <span>OPENROUTER FREE</span>
                 </div>
               </div>
             </div>
