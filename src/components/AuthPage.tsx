@@ -13,7 +13,7 @@ interface AuthPageProps {
   setAuthOtp: (otp: string) => void;
   authError: string | null;
   isAuthLoading: boolean;
-  isSupabaseConfigured: boolean;
+  isTursoConfigured: boolean;
   handleSignUp: (e: React.FormEvent) => void;
   handleVerifyOtp: (e: React.FormEvent) => void;
   handleLogin: (e: React.FormEvent) => void;
@@ -31,7 +31,7 @@ export default function AuthPage({
   setAuthOtp,
   authError,
   isAuthLoading,
-  isSupabaseConfigured,
+  isTursoConfigured,
   handleSignUp,
   handleVerifyOtp,
   handleLogin,

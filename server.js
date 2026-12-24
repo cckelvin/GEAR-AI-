@@ -4,6 +4,8 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
+import crypto from 'crypto';
+import { createClient } from '@libsql/client';
 import { GoogleGenAI } from '@google/genai';
 
 dotenv.config();
@@ -32,10 +34,124 @@ const getDynamicEnv = (names) => {
   return '';
 };
 
-// Dynamic secret resolvers
+// Dynamic secret resolvers (kept strictly on the server)
 const getGeminiApiKey = () => getDynamicEnv(['GEMINI_API_KEY', 'VITE_GEMINI_API_KEY', 'API_KEY']);
-const getSupabaseUrl = () => getDynamicEnv(['VITE_SUPABASE_URL', 'SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL']);
-const getSupabaseKey = () => getDynamicEnv(['VITE_SUPABASE_ANON_KEY', 'SUPABASE_ANON_KEY', 'SUPABASE_KEY', 'VITE_SUPABASE_KEY', 'SUPABASE_API_KEY']);
+const getTursoUrl = () => getDynamicEnv(['TURSO_DATABASE_URL', 'LIBSQL_URL']);
+const getTursoAuthToken = () => getDynamicEnv(['TURSO_AUTH_TOKEN', 'LIBSQL_AUTH_TOKEN']);
+const isTursoConfiguredServer = () => Boolean(getTursoUrl() && getTursoAuthToken());
+
+let cachedTursoClient = null;
+let cachedTursoKey = '';
+const getTursoClient = () => {
+  const url = getTursoUrl();
+  const authToken = getTursoAuthToken();
+  if (!url || !authToken) return null;
+  const sig = `${url}|${authToken}`;
+  if (cachedTursoClient && cachedTursoKey === sig) return cachedTursoClient;
+  cachedTursoClient = createClient({ url, authToken });
+  cachedTursoKey = sig;
+  return cachedTursoClient;
+};
+
+const isAllowedTursoUrl = (rawUrl) => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!['libsql:', 'https:'].includes(parsed.protocol)) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '169.254.169.254' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// Password & session helpers (Node built-in crypto)
+const hashPassword = (password) => {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${hash}`;
+};
+
+const verifyPassword = (password, storedHash) => {
+  if (!storedHash || !storedHash.includes(':')) return false;
+  const [salt, keyHex] = storedHash.split(':');
+  if (!salt || !keyHex) return false;
+  const keyBuf = Buffer.from(keyHex, 'hex');
+  const derivedBuf = crypto.scryptSync(password, salt, 64);
+  if (keyBuf.length !== derivedBuf.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derivedBuf);
+};
+
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
+
+const createUserSession = async (db, userId, req) => {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = hashToken(rawToken);
+  const sessionId = `ses_${crypto.randomBytes(12).toString('hex')}`;
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  await db.execute({
+    sql: `INSERT INTO user_sessions (session_id, user_id, token_hash, user_agent, ip_address, expires_at)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+    args: [sessionId, userId, tokenHash, (req.headers['user-agent'] || '').slice(0, 255), req.ip || '', expiresAt]
+  });
+  return { token: rawToken, expiresAt };
+};
+
+const getAuthUser = async (req) => {
+  const db = getTursoClient();
+  if (!db) return null;
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) return null;
+  const tokenHash = hashToken(match[1].trim());
+  const nowIso = new Date().toISOString();
+  const result = await db.execute({
+    sql: `SELECT u.user_id, u.username, u.email, u.role, u.plan, s.expires_at
+          FROM user_sessions s
+          JOIN user_info u ON u.user_id = s.user_id
+          WHERE s.token_hash = ? AND s.expires_at > ?
+          LIMIT 1`,
+    args: [tokenHash, nowIso]
+  });
+  if (!result.rows.length) return null;
+  const row = result.rows[0];
+  return {
+    id: String(row.user_id),
+    username: String(row.username),
+    email: String(row.email),
+    role: String(row.role),
+    plan: String(row.plan)
+  };
+};
+
+const requireTursoAuth = async (req, res, next) => {
+  try {
+    const db = getTursoClient();
+    if (!db) {
+      return res.status(503).json({ error: 'Turso database is not configured on the server.' });
+    }
+    const user = await getAuthUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'Authentication required.' });
+    }
+    req.tursoDb = db;
+    req.authUser = user;
+    return next();
+  } catch (err) {
+    console.error('Auth verification error:', err);
+    return res.status(500).json({ error: 'Authentication check failed.' });
+  }
+};
 
 const VERCEL_TOKEN = process.env.VERCEL_TOKEN || '';
 const VERCEL_TEAM_ID = process.env.VERCEL_TEAM_ID || '';
@@ -613,9 +729,9 @@ app.post('/api/groq/generate', handleOpenRouterGenerate);
 
 // POST /api/secrets/test - Test secret/key connectivity
 app.post('/api/secrets/test', async (req, res) => {
-  const { type, key, secret, anonKey } = req.body;
-  
-  if (!key) {
+  const { type, key, secret, anonKey } = req.body || {};
+
+  if (!key && type !== 'turso' && type !== 'libsql') {
     return res.status(400).json({ success: false, error: "Key value is required for testing." });
   }
 
@@ -663,33 +779,31 @@ app.post('/api/secrets/test', async (req, res) => {
       return res.status(400).json({ success: false, error: lastError });
     }
 
-    // Supabase Connection Test
-    if (type === 'supabase') {
+    // Turso (libSQL) Connection Test
+    if (type === 'turso' || type === 'libsql') {
       try {
-        const targetUrl = (secret || key || '').trim().replace(/\/$/, "");
-        const effectiveUrl = targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`;
-        const effectiveKey = (anonKey || (secret ? key : '') || '').trim();
+        const suppliedUrl = key && key !== 'server-env' ? String(key) : '';
+        const targetUrl = (suppliedUrl || getTursoUrl() || '').trim();
+        const targetToken = (secret || anonKey || getTursoAuthToken() || '').trim();
 
-        if (!effectiveKey) {
-          return res.status(400).json({ success: false, error: "Supabase Anon Key is required to test connection." });
+        if (!targetUrl || !targetToken) {
+          return res.status(400).json({
+            success: false,
+            error: "TURSO_DATABASE_URL and TURSO_AUTH_TOKEN are required."
+          });
+        }
+        if (!isAllowedTursoUrl(targetUrl)) {
+          return res.status(400).json({
+            success: false,
+            error: "Invalid Turso URL. Expected a public libsql:// or https:// database URL."
+          });
         }
 
-        const response = await fetch(`${effectiveUrl}/rest/v1/`, {
-          headers: {
-            "apikey": effectiveKey,
-            "Authorization": `Bearer ${effectiveKey}`
-          }
-        });
-
-        if (response.ok || response.status === 200 || response.status === 404) {
-          return res.json({ success: true, message: "Supabase project reachable and credentials verified!" });
-        } else if (response.status === 401) {
-          return res.status(400).json({ success: false, error: "Supabase URL reachable, but Anon Key was rejected (Unauthorized)." });
-        } else {
-          return res.status(400).json({ success: false, error: `Supabase responded with HTTP ${response.status}` });
-        }
+        const testDb = createClient({ url: targetUrl, authToken: targetToken });
+        await testDb.execute('SELECT 1 AS ok');
+        return res.json({ success: true, message: "Turso database connection verified!" });
       } catch (err) {
-        return res.status(400).json({ success: false, error: err.message || "Supabase connection test failed" });
+        return res.status(400).json({ success: false, error: err.message || "Turso connection test failed" });
       }
     }
 
@@ -746,13 +860,9 @@ app.post('/api/secrets/test', async (req, res) => {
 // API Routes
 app.get('/api/config/public', (req, res) => {
   const openrouterPool = getOpenRouterKeyPool(req);
-  const sbUrl = getSupabaseUrl();
-  const sbKey = getSupabaseKey();
   const activeNvidiaModel = getOpenRouterModel('ionic');
   res.json({
-    supabaseUrl: sbUrl,
-    supabaseAnonKey: sbKey,
-    hasSupabase: !!(sbUrl && sbKey),
+    hasTurso: isTursoConfiguredServer(),
     openRouterKeyCount: openrouterPool.length,
     hasOpenRouter: openrouterPool.length > 0,
     activeModel: activeNvidiaModel,
@@ -763,11 +873,10 @@ app.get('/api/config/public', (req, res) => {
 
 app.get('/api/health', (req, res) => {
   const openrouterPool = getOpenRouterKeyPool(req);
-  const sbUrl = getSupabaseUrl();
   const nvidiaModels = getOpenRouterModelCandidates('ionic');
   res.json({ 
     status: 'ok', 
-    supabase: !!sbUrl,
+    turso: isTursoConfiguredServer(),
     hasEngineKey: openrouterPool.length > 0 || !!getGeminiApiKey(),
     engine: openrouterPool.length > 0 ? 'openrouter-nvidia' : 'gemini',
     activeModel: nvidiaModels[0],
@@ -775,6 +884,417 @@ app.get('/api/health', (req, res) => {
     openrouterKeyCount: openrouterPool.length,
     hasSpaceshipKey: !!SPACESHIP_API_KEY
   });
+});
+
+// Server-side Turso Auth Routes
+app.post('/api/auth/signup', async (req, res) => {
+  const db = getTursoClient();
+  if (!db) return res.status(503).json({ error: 'Turso database is not configured on the server.' });
+
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  const rawUsername = String(req.body?.username || email.split('@')[0] || 'developer').trim();
+  const username = rawUsername.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || `user_${crypto.randomBytes(3).toString('hex')}`;
+
+  if (!email || !email.includes('@')) {
+    return res.status(400).json({ error: 'Please provide a valid email address.' });
+  }
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  }
+
+  try {
+    const existing = await db.execute({
+      sql: 'SELECT user_id FROM user_info WHERE email = ? LIMIT 1',
+      args: [email]
+    });
+    if (existing.rows.length > 0) {
+      return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+    }
+
+    const userId = `usr_${crypto.randomBytes(10).toString('hex')}`;
+    const finalUsername = username;
+    const usernameCheck = await db.execute({
+      sql: 'SELECT user_id FROM user_info WHERE username = ? LIMIT 1',
+      args: [finalUsername]
+    });
+    const uniqueUsername = usernameCheck.rows.length > 0
+      ? `${finalUsername.slice(0, 24)}_${crypto.randomBytes(2).toString('hex')}`
+      : finalUsername;
+
+    await db.execute({
+      sql: `INSERT INTO user_info (user_id, username, email, password_hash)
+            VALUES (?, ?, ?, ?)`,
+      args: [userId, uniqueUsername, email, hashPassword(password)]
+    });
+
+    const { token } = await createUserSession(db, userId, req);
+    return res.status(201).json({
+      token,
+      user: { id: userId, email, user_metadata: { username: uniqueUsername } }
+    });
+  } catch (err) {
+    console.error('Signup error:', err);
+    return res.status(500).json({ error: 'Failed to create account.' });
+  }
+});
+
+app.post('/api/auth/signin', async (req, res) => {
+  const db = getTursoClient();
+  if (!db) return res.status(503).json({ error: 'Turso database is not configured on the server.' });
+
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  if (!email || !password) {
+    return res.status(400).json({ error: 'Email and password are required.' });
+  }
+
+  try {
+    const result = await db.execute({
+      sql: 'SELECT user_id, username, email, password_hash FROM user_info WHERE email = ? LIMIT 1',
+      args: [email]
+    });
+    if (!result.rows.length) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    const row = result.rows[0];
+    if (!verifyPassword(password, String(row.password_hash))) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    const { token } = await createUserSession(db, String(row.user_id), req);
+    return res.json({
+      token,
+      user: {
+        id: String(row.user_id),
+        email: String(row.email),
+        user_metadata: { username: String(row.username) }
+      }
+    });
+  } catch (err) {
+    console.error('Signin error:', err);
+    return res.status(500).json({ error: 'Failed to sign in.' });
+  }
+});
+
+app.get('/api/auth/me', async (req, res) => {
+  try {
+    const user = await getAuthUser(req);
+    if (!user) return res.status(401).json({ error: 'Not authenticated.' });
+    return res.json({
+      user: { id: user.id, email: user.email, user_metadata: { username: user.username } }
+    });
+  } catch (err) {
+    return res.status(500).json({ error: 'Session lookup failed.' });
+  }
+});
+
+app.post('/api/auth/signout', async (req, res) => {
+  const db = getTursoClient();
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (db && match) {
+    try {
+      await db.execute({
+        sql: 'DELETE FROM user_sessions WHERE token_hash = ?',
+        args: [hashToken(match[1].trim())]
+      });
+    } catch {}
+  }
+  return res.json({ success: true });
+});
+
+// Public space lookup by slug (serves non-private spaces only)
+app.get('/api/db/public/space/:slug', async (req, res) => {
+  const db = getTursoClient();
+  if (!db) return res.status(503).json({ error: 'Turso database is not configured.' });
+  const slug = String(req.params.slug || '').trim();
+  if (!slug) return res.status(400).json({ error: 'Slug is required.' });
+
+  try {
+    const spaceRes = await db.execute({
+      sql: `SELECT space_id, space_name, space_desc, deployment_url, slug, custom_domain, status, is_private, updated_at
+            FROM users_spaces
+            WHERE (slug = ? OR space_id = ?) AND is_private = 0
+            LIMIT 1`,
+      args: [slug, slug]
+    });
+    if (!spaceRes.rows.length) return res.status(404).json({ error: 'Space not found.' });
+    const s = spaceRes.rows[0];
+    const filesRes = await db.execute({
+      sql: `SELECT path, name, code FROM codebase WHERE space_id = ? AND node_type = 'file'`,
+      args: [String(s.space_id)]
+    });
+    return res.json({
+      space: {
+        id: String(s.space_id),
+        name: String(s.space_name),
+        description: s.space_desc ? String(s.space_desc) : null,
+        updatedAt: String(s.updated_at),
+        deploymentUrl: s.deployment_url ? String(s.deployment_url) : undefined,
+        vercelProjectName: s.slug ? String(s.slug) : undefined,
+        customDomain: s.custom_domain ? String(s.custom_domain) : undefined,
+        status: String(s.status),
+        isPrivate: Boolean(Number(s.is_private))
+      },
+      files: filesRes.rows.map(f => ({
+        name: String(f.path || f.name),
+        content: String(f.code || '')
+      }))
+    });
+  } catch (err) {
+    console.error('Public space fetch error:', err);
+    return res.status(500).json({ error: 'Failed to load space.' });
+  }
+});
+
+// Ownership-scoped Turso CRUD routes
+app.get('/api/db/spaces', requireTursoAuth, async (req, res) => {
+  try {
+    const result = await req.tursoDb.execute({
+      sql: `SELECT space_id, space_name, space_desc, deployment_url, slug, custom_domain, status, is_private, updated_at
+            FROM users_spaces
+            WHERE user_id = ?
+            ORDER BY updated_at DESC`,
+      args: [req.authUser.id]
+    });
+    return res.json({
+      spaces: result.rows.map(s => ({
+        id: String(s.space_id),
+        name: String(s.space_name),
+        description: s.space_desc ? String(s.space_desc) : undefined,
+        updatedAt: String(s.updated_at),
+        deploymentUrl: s.deployment_url ? String(s.deployment_url) : undefined,
+        vercelProjectName: s.slug ? String(s.slug) : undefined,
+        customDomain: s.custom_domain ? String(s.custom_domain) : undefined,
+        status: String(s.status),
+        isPrivate: Boolean(Number(s.is_private))
+      }))
+    });
+  } catch (err) {
+    console.error('List spaces error:', err);
+    return res.status(500).json({ error: 'Failed to load spaces.' });
+  }
+});
+
+app.get('/api/db/spaces/check-slug', requireTursoAuth, async (req, res) => {
+  const slug = String(req.query.slug || '').trim().toLowerCase();
+  const excludeId = String(req.query.excludeId || '').trim();
+  if (!slug) return res.status(400).json({ error: 'Slug is required.' });
+  try {
+    const result = await req.tursoDb.execute({
+      sql: 'SELECT space_id FROM users_spaces WHERE slug = ? AND space_id != ? LIMIT 1',
+      args: [slug, excludeId]
+    });
+    return res.json({ available: result.rows.length === 0 });
+  } catch {
+    return res.status(500).json({ error: 'Failed to check slug.' });
+  }
+});
+
+app.get('/api/db/spaces/:spaceId/files', requireTursoAuth, async (req, res) => {
+  const spaceId = String(req.params.spaceId || '').trim();
+  try {
+    const own = await req.tursoDb.execute({
+      sql: 'SELECT space_id FROM users_spaces WHERE space_id = ? AND user_id = ? LIMIT 1',
+      args: [spaceId, req.authUser.id]
+    });
+    if (!own.rows.length) return res.status(404).json({ error: 'Space not found.' });
+
+    const filesRes = await req.tursoDb.execute({
+      sql: `SELECT path, name, code FROM codebase WHERE space_id = ? AND node_type = 'file' ORDER BY path ASC`,
+      args: [spaceId]
+    });
+    return res.json({
+      files: filesRes.rows.map(f => ({
+        name: String(f.path || f.name),
+        content: String(f.code || '')
+      }))
+    });
+  } catch (err) {
+    console.error('Load space files error:', err);
+    return res.status(500).json({ error: 'Failed to load space files.' });
+  }
+});
+
+app.get('/api/db/spaces/:spaceId/messages', requireTursoAuth, async (req, res) => {
+  const spaceId = String(req.params.spaceId || '').trim();
+  try {
+    const own = await req.tursoDb.execute({
+      sql: 'SELECT space_id FROM users_spaces WHERE space_id = ? AND user_id = ? LIMIT 1',
+      args: [spaceId, req.authUser.id]
+    });
+    if (!own.rows.length) return res.status(404).json({ error: 'Space not found.' });
+
+    const msgRes = await req.tursoDb.execute({
+      sql: `SELECT message_id, request, response, status, message_time
+            FROM space_messages
+            WHERE space_id = ?
+            ORDER BY message_time ASC`,
+      args: [spaceId]
+    });
+    return res.json({
+      messages: msgRes.rows.map(m => {
+        const isAi = m.response !== null && m.response !== undefined && String(m.request || '') === '';
+        return {
+          id: String(m.message_id),
+          role: isAi ? 'ai' : 'user',
+          text: isAi ? String(m.response || '') : String(m.request || ''),
+          type: 'text',
+          status: String(m.status || 'done')
+        };
+      })
+    });
+  } catch (err) {
+    console.error('Load space messages error:', err);
+    return res.status(500).json({ error: 'Failed to load messages.' });
+  }
+});
+
+app.put('/api/db/spaces/:spaceId/sync', requireTursoAuth, async (req, res) => {
+  const spaceId = String(req.params.spaceId || '').trim();
+  const { space, files, messages } = req.body || {};
+  if (!spaceId || !space) return res.status(400).json({ error: 'Space payload is required.' });
+
+  const nowIso = new Date().toISOString();
+  try {
+    const existing = await req.tursoDb.execute({
+      sql: 'SELECT user_id FROM users_spaces WHERE space_id = ? LIMIT 1',
+      args: [spaceId]
+    });
+    if (existing.rows.length > 0 && String(existing.rows[0].user_id) !== req.authUser.id) {
+      return res.status(403).json({ error: 'Forbidden.' });
+    }
+
+    const slug = space.vercelProjectName ? String(space.vercelProjectName).trim().toLowerCase() : null;
+    await req.tursoDb.execute({
+      sql: `INSERT INTO users_spaces (space_id, user_id, space_name, space_desc, slug, deployment_url, custom_domain, is_private, status, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(space_id) DO UPDATE SET
+              space_name = excluded.space_name,
+              space_desc = excluded.space_desc,
+              slug = excluded.slug,
+              deployment_url = excluded.deployment_url,
+              custom_domain = excluded.custom_domain,
+              is_private = excluded.is_private,
+              status = excluded.status,
+              updated_at = excluded.updated_at`,
+      args: [
+        spaceId,
+        req.authUser.id,
+        String(space.name || 'Untitled Space'),
+        space.description ? String(space.description) : null,
+        slug,
+        space.deploymentUrl ? String(space.deploymentUrl) : null,
+        space.customDomain ? String(space.customDomain) : null,
+        space.isPrivate === false ? 0 : 1,
+        space.status === 'deployed' ? 'deployed' : 'draft',
+        nowIso
+      ]
+    });
+
+    if (Array.isArray(files)) {
+      for (const f of files) {
+        if (!f || !f.name) continue;
+        const cleanPath = String(f.name).replace(/^\/+/, '');
+        const baseName = cleanPath.split('/').pop() || cleanPath;
+        const content = String(f.content || '');
+        const nodeId = `file_${hashToken(`${spaceId}:${cleanPath}`).slice(0, 20)}`;
+        await req.tursoDb.execute({
+          sql: `INSERT INTO codebase (node_id, space_id, name, path, node_type, code, size_bytes, updated_by, updated_at)
+                VALUES (?, ?, ?, ?, 'file', ?, ?, ?, ?)
+                ON CONFLICT(space_id, path) DO UPDATE SET
+                  name = excluded.name,
+                  code = excluded.code,
+                  size_bytes = excluded.size_bytes,
+                  updated_by = excluded.updated_by,
+                  version = codebase.version + 1,
+                  updated_at = excluded.updated_at`,
+          args: [nodeId, spaceId, baseName, cleanPath, content, Buffer.byteLength(content, 'utf8'), req.authUser.id, nowIso]
+        });
+      }
+    }
+
+    if (Array.isArray(messages)) {
+      for (const m of messages) {
+        if (!m || !m.id || !m.text || !String(m.text).trim()) continue;
+        const isAi = m.role === 'ai';
+        const status = ['loading', 'generating', 'done', 'error'].includes(m.status) ? m.status : 'done';
+        await req.tursoDb.execute({
+          sql: `INSERT INTO space_messages (message_id, space_id, user_id, request, response, status, message_time)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(message_id) DO UPDATE SET
+                  request = excluded.request,
+                  response = excluded.response,
+                  status = excluded.status`,
+          args: [String(m.id), spaceId, req.authUser.id, isAi ? '' : String(m.text), isAi ? String(m.text) : null, status, nowIso]
+        });
+      }
+    }
+
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('Space sync error:', err);
+    return res.status(500).json({ error: 'Failed to sync space to Turso.' });
+  }
+});
+
+app.delete('/api/db/spaces/:spaceId', requireTursoAuth, async (req, res) => {
+  const spaceId = String(req.params.spaceId || '').trim();
+  try {
+    const result = await req.tursoDb.execute({
+      sql: 'DELETE FROM users_spaces WHERE space_id = ? AND user_id = ?',
+      args: [spaceId, req.authUser.id]
+    });
+    if (result.rowsAffected === 0) {
+      return res.status(404).json({ error: 'Space not found.' });
+    }
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('Delete space error:', err);
+    return res.status(500).json({ error: 'Failed to delete space.' });
+  }
+});
+
+app.post('/api/db/deployments', requireTursoAuth, async (req, res) => {
+  const { spaceId, url, inspectUrl, platform } = req.body || {};
+  if (!spaceId || !url) return res.status(400).json({ error: 'spaceId and url are required.' });
+  try {
+    const own = await req.tursoDb.execute({
+      sql: 'SELECT space_id FROM users_spaces WHERE space_id = ? AND user_id = ? LIMIT 1',
+      args: [String(spaceId), req.authUser.id]
+    });
+    if (!own.rows.length) return res.status(404).json({ error: 'Space not found.' });
+
+    const depId = `dep_${crypto.randomBytes(10).toString('hex')}`;
+    const safePlatform = ['vercel', 'render', 'gear', 'custom'].includes(platform) ? platform : 'render';
+    await req.tursoDb.execute({
+      sql: `INSERT INTO deployments (deployment_id, space_id, user_id, platform, url, inspect_url, status)
+            VALUES (?, ?, ?, ?, ?, ?, 'ready')`,
+      args: [depId, String(spaceId), req.authUser.id, safePlatform, String(url), inspectUrl ? String(inspectUrl) : null]
+    });
+    return res.status(201).json({ success: true, id: depId });
+  } catch (err) {
+    console.error('Save deployment error:', err);
+    return res.status(500).json({ error: 'Failed to save deployment.' });
+  }
+});
+
+app.post('/api/db/usage', requireTursoAuth, async (req, res) => {
+  const { spaceId, model, promptTokens, completionTokens } = req.body || {};
+  try {
+    const logId = `log_${crypto.randomBytes(10).toString('hex')}`;
+    const pTok = Math.max(0, Number(promptTokens) || 0);
+    const cTok = Math.max(0, Number(completionTokens) || 0);
+    await req.tursoDb.execute({
+      sql: `INSERT INTO usage_logs (log_id, user_id, space_id, model, provider, prompt_tokens, completion_tokens, total_tokens)
+            VALUES (?, ?, ?, ?, 'openrouter', ?, ?, ?)`,
+      args: [logId, req.authUser.id, spaceId ? String(spaceId) : null, String(model || 'iconic'), pTok, cTok, pTok + cTok]
+    });
+    return res.status(201).json({ success: true });
+  } catch (err) {
+    console.error('Usage log error:', err);
+    return res.status(500).json({ error: 'Failed to log usage.' });
+  }
 });
 
 app.get('/api/domains/check', async (req, res) => {
@@ -880,25 +1400,31 @@ app.get('*', async (req, res, next) => {
   const slug = pathName.split('/')[1];
   const reserved = ['api', 'chat', 'editor', 'dashboard', 'integrations', 'auth', 'domains', 'view', 'static', 'assets', 'favicon', 'manifest', 'logo', 'robots.txt', 'ask'];
 
-  const sbUrl = getSupabaseUrl();
-  const sbKey = getSupabaseKey();
-  if (!reserved.includes(slug) && !pathName.includes('.') && sbUrl) {
+  const tursoDb = getTursoClient();
+  if (!reserved.includes(slug) && !pathName.includes('.') && tursoDb) {
     try {
       const isMainDomain = host.includes('gearstudio.space') || host.includes('onrender.com') || host.includes('localhost');
-      let filter = isMainDomain ? `vercel_project_name=eq.${slug}` : `custom_domain=eq.${host}`;
-      
-      const spaceRes = await fetch(`${sbUrl}/rest/v1/spaces?${filter}&select=*`, {
-        headers: { "apikey": sbKey, "Authorization": `Bearer ${sbKey}` }
-      });
-      const spaces = await spaceRes.json();
-      const space = spaces && spaces[0];
+      const spaceRes = isMainDomain
+        ? await tursoDb.execute({
+            sql: `SELECT space_id FROM users_spaces WHERE slug = ? AND is_private = 0 LIMIT 1`,
+            args: [slug]
+          })
+        : await tursoDb.execute({
+            sql: `SELECT space_id FROM users_spaces WHERE custom_domain = ? AND is_private = 0 LIMIT 1`,
+            args: [host]
+          });
 
+      const space = spaceRes.rows[0];
       if (space) {
-        const filesRes = await fetch(`${sbUrl}/rest/v1/space_files?space_id=eq.${space.id}&select=file_name,content`, {
-          headers: { "apikey": sbKey, "Authorization": `Bearer ${sbKey}` }
+        const filesRes = await tursoDb.execute({
+          sql: `SELECT path, name, code FROM codebase WHERE space_id = ? AND node_type = 'file'`,
+          args: [String(space.space_id)]
         });
-        const filesData = await filesRes.json();
-        
+        const filesData = filesRes.rows.map(f => ({
+          file_name: String(f.path || f.name),
+          content: String(f.code || '')
+        }));
+
         const html = generateCombinedCode(filesData);
         res.setHeader('Content-Type', 'text/html');
         return res.status(200).send(html);

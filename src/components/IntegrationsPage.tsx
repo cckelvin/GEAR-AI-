@@ -12,6 +12,7 @@ import {
   Puzzle as PluginIcon
 } from 'lucide-react';
 import { motion } from 'motion/react';
+import { refreshPublicConfig } from '../lib/turso';
 
 interface IntegrationsPageProps {
   setCurrentPage: (page: any) => void;
@@ -44,10 +45,6 @@ export default function IntegrationsPage({
       'OpenRouter Key 2 (Failover 1)': localStorage.getItem('gear_openrouter_key_2') || '',
       'OpenRouter Key 3 (Failover 2)': localStorage.getItem('gear_openrouter_key_3') || ''
     },
-    supabase: {
-      'Supabase Project URL': localStorage.getItem('gear_supabase_url') || '',
-      'Supabase Anon Key': localStorage.getItem('gear_supabase_key') || ''
-    },
     render: {
       'Render API Key': localStorage.getItem('gear_render_key') || '',
       'Service ID': localStorage.getItem('gear_render_service_id') || ''
@@ -56,14 +53,11 @@ export default function IntegrationsPage({
 
   // Check connected state on mount
   useEffect(() => {
-    const connected = new Set(connectedIntegrations);
+    const connected = new Set(connectedIntegrations.filter(id => id !== 'supabase'));
     connected.add('lucide');
     connected.add('tailwind');
     if (localStorage.getItem('gear_openrouter_key_1') || localStorage.getItem('gear_openrouter_key')) {
       connected.add('openrouter');
-    }
-    if (localStorage.getItem('gear_supabase_url') && localStorage.getItem('gear_supabase_key')) {
-      connected.add('supabase');
     }
     if (localStorage.getItem('gear_render_key')) {
       connected.add('render');
@@ -72,6 +66,12 @@ export default function IntegrationsPage({
       connected.add('github');
     }
     setConnectedIntegrations(Array.from(connected));
+
+    refreshPublicConfig().then(cfg => {
+      if (cfg.hasTurso) {
+        setConnectedIntegrations(prev => prev.includes('turso') ? prev : [...prev, 'turso']);
+      }
+    }).catch(() => {});
   }, []);
 
   const integrations = {
@@ -88,14 +88,10 @@ export default function IntegrationsPage({
         ]
       },
       { 
-        id: 'supabase', 
-        name: 'Supabase Cloud Database', 
-        desc: 'Connect your Supabase project for persistent workspaces, database storage, and user authentication.', 
-        icon: <Server className="w-5 h-5 text-emerald-400" />,
-        fields: [
-          { label: 'Supabase Project URL', key: 'Supabase Project URL', placeholder: 'https://xyzcompany.supabase.co' },
-          { label: 'Supabase Anon Key', key: 'Supabase Anon Key', placeholder: 'eyJhbGciOi...' }
-        ]
+        id: 'turso', 
+        name: 'Turso Cloud Database (libSQL)', 
+        desc: 'Server-side database for users, spaces, codebase, messages, and deployments. Set TURSO_DATABASE_URL & TURSO_AUTH_TOKEN in Secrets.', 
+        icon: <Server className="w-5 h-5 text-emerald-400" />
       },
       { 
         id: 'render', 
@@ -153,15 +149,6 @@ export default function IntegrationsPage({
       else localStorage.removeItem('gear_openrouter_key_3');
     }
 
-    if (id === 'supabase') {
-      const url = values['Supabase Project URL']?.trim();
-      const anonKey = values['Supabase Anon Key']?.trim();
-      if (url) localStorage.setItem('gear_supabase_url', url);
-      else localStorage.removeItem('gear_supabase_url');
-      if (anonKey) localStorage.setItem('gear_supabase_key', anonKey);
-      else localStorage.removeItem('gear_supabase_key');
-    }
-
     if (id === 'render') {
       const renderKey = values['Render API Key']?.trim();
       if (renderKey) {
@@ -188,10 +175,6 @@ export default function IntegrationsPage({
         localStorage.removeItem('gear_openrouter_key_2');
         localStorage.removeItem('gear_openrouter_key_3');
         localStorage.removeItem('gear_openrouter_key');
-      }
-      if (id === 'supabase') {
-        localStorage.removeItem('gear_supabase_url');
-        localStorage.removeItem('gear_supabase_key');
       }
     } else {
       setConnectedIntegrations(prev => [...prev, id]);

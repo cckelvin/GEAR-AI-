@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { Plus, Trash2, Key, X, Eye, EyeOff, Shield, CheckCircle2, AlertCircle, RefreshCw, Zap, Copy, Check, Code, Upload, Download, Layers, Globe } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Space } from '../types';
-import { updateSupabaseCredentials } from '../lib/supabase';
 
 export type EnvironmentScope = 'development' | 'preview' | 'production';
 
@@ -24,8 +23,8 @@ const COMMON_PRESETS = [
   { name: 'OPENROUTER_API_KEY_1', placeholder: 'sk-or-v1-... (Primary Key)', type: 'openrouter' },
   { name: 'OPENROUTER_API_KEY_2', placeholder: 'sk-or-v1-... (Secondary Failover)', type: 'openrouter' },
   { name: 'OPENROUTER_API_KEY_3', placeholder: 'sk-or-v1-... (Tertiary Failover)', type: 'openrouter' },
-  { name: 'SUPABASE_URL', placeholder: 'https://xyz.supabase.co', type: 'supabase' },
-  { name: 'SUPABASE_KEY', placeholder: 'eyJhbGciOi...', type: 'supabase' },
+  { name: 'TURSO_DATABASE_URL', placeholder: 'libsql://your-db.turso.io', type: 'turso' },
+  { name: 'TURSO_AUTH_TOKEN', placeholder: 'Turso database auth token', type: 'turso' },
   { name: 'GEMINI_API_KEY', placeholder: 'AIzaSy...', type: 'ai' },
   { name: 'RENDER_API_KEY', placeholder: 'rnd_...', type: 'render' },
   { name: 'SPACESHIP_API_KEY', placeholder: 'spaceship_key', type: 'spaceship' },
@@ -121,12 +120,6 @@ export default function EnvironmentVariablesPage({
         localStorage.setItem('gear_openrouter_key_2', v);
       } else if (k === 'OPENROUTER_API_KEY_3') {
         localStorage.setItem('gear_openrouter_key_3', v);
-      } else if (k === 'SUPABASE_URL') {
-        localStorage.setItem('gear_supabase_url', v);
-        updateSupabaseCredentials(v, undefined);
-      } else if (['SUPABASE_KEY', 'SUPABASE_ANON_KEY'].includes(k)) {
-        localStorage.setItem('gear_supabase_key', v);
-        updateSupabaseCredentials(undefined, v);
       }
     }
 
@@ -189,12 +182,6 @@ export default function EnvironmentVariablesPage({
       localStorage.setItem('gear_openrouter_key_2', newValue.trim());
     } else if (formattedKey === 'OPENROUTER_API_KEY_3') {
       localStorage.setItem('gear_openrouter_key_3', newValue.trim());
-    } else if (formattedKey === 'SUPABASE_URL') {
-      localStorage.setItem('gear_supabase_url', newValue.trim());
-      updateSupabaseCredentials(newValue.trim(), undefined);
-    } else if (['SUPABASE_KEY', 'SUPABASE_ANON_KEY'].includes(formattedKey)) {
-      localStorage.setItem('gear_supabase_key', newValue.trim());
-      updateSupabaseCredentials(undefined, newValue.trim());
     } else if (['GEMINI_API_KEY', 'API_KEY', 'GEAR_API', 'VITE_GEAR_API'].includes(formattedKey)) {
       localStorage.setItem('gear_gemini_key', newValue.trim());
       localStorage.setItem('gear_api_key', newValue.trim());
@@ -217,12 +204,6 @@ export default function EnvironmentVariablesPage({
       localStorage.removeItem('gear_openrouter_key_2');
     } else if (name === 'OPENROUTER_API_KEY_3') {
       localStorage.removeItem('gear_openrouter_key_3');
-    } else if (name === 'SUPABASE_URL') {
-      localStorage.removeItem('gear_supabase_url');
-      updateSupabaseCredentials('', undefined);
-    } else if (['SUPABASE_KEY', 'SUPABASE_ANON_KEY'].includes(name)) {
-      localStorage.removeItem('gear_supabase_key');
-      updateSupabaseCredentials(undefined, '');
     } else if (['GEMINI_API_KEY', 'API_KEY', 'GEAR_API'].includes(name)) {
       localStorage.removeItem('gear_gemini_key');
       localStorage.removeItem('gear_api_key');
@@ -244,19 +225,21 @@ export default function EnvironmentVariablesPage({
     setTestingId(v.id);
     try {
       let testType = 'generic';
+      let keyToSend = v.value;
       let pairedSecret = undefined;
       let pairedAnonKey = undefined;
 
       if (v.name.includes('OPENROUTER')) {
         testType = 'openrouter';
-      } else if (v.name.includes('SUPABASE')) {
-        testType = 'supabase';
-        if (v.name === 'SUPABASE_URL') {
-          pairedAnonKey = envVars.find(item => item.name === 'SUPABASE_KEY' || item.name === 'SUPABASE_ANON_KEY')?.value;
+      } else if (v.name.includes('TURSO') || v.name.includes('LIBSQL')) {
+        testType = 'turso';
+        if (v.name === 'TURSO_DATABASE_URL') {
+          pairedSecret = envVars.find(item => item.name === 'TURSO_AUTH_TOKEN')?.value;
         } else {
-          const foundUrl = envVars.find(item => item.name === 'SUPABASE_URL')?.value;
-          pairedSecret = foundUrl;
-          pairedAnonKey = v.value;
+          pairedSecret = v.value;
+          const foundUrl = envVars.find(item => item.name === 'TURSO_DATABASE_URL')?.value;
+          pairedAnonKey = undefined;
+          keyToSend = foundUrl || 'server-env';
         }
       } else if (v.name.includes('GROQ')) {
         testType = 'groq';
@@ -274,7 +257,7 @@ export default function EnvironmentVariablesPage({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           type: testType,
-          key: v.value,
+          key: keyToSend,
           secret: pairedSecret,
           anonKey: pairedAnonKey
         })

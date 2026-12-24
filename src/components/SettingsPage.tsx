@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { Space, AIModel } from '../types';
 import { AI_MODELS } from '../data/extensions';
-import { updateSupabaseCredentials } from '../lib/supabase';
+import { refreshPublicConfig } from '../lib/turso';
 
 interface SettingsPageProps {
   spaces: Space[];
@@ -70,17 +70,14 @@ export default function SettingsPage({
   const [testingKeyIndex, setTestingKeyIndex] = useState<number | null>(null);
   const [keyTestResults, setKeyTestResults] = useState<Record<number, { success: boolean; message: string }>>({});
 
-  // Supabase Configuration State
-  const [supabaseUrl, setSupabaseUrl] = useState(() => {
-    return localStorage.getItem('gear_supabase_url') || (import.meta.env.VITE_SUPABASE_URL as string) || (import.meta.env.SUPABASE_URL as string) || '';
-  });
-  const [supabaseAnonKey, setSupabaseAnonKey] = useState(() => {
-    return localStorage.getItem('gear_supabase_key') || (import.meta.env.VITE_SUPABASE_ANON_KEY as string) || (import.meta.env.SUPABASE_ANON_KEY as string) || '';
-  });
-  const [showSupabaseKey, setShowSupabaseKey] = useState(false);
-  const [supabaseNotice, setSupabaseNotice] = useState<string | null>(null);
-  const [isTestingSupabase, setIsTestingSupabase] = useState(false);
-  const [supabaseTestResult, setSupabaseTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  // Turso Cloud Database Status (credentials live strictly in server secrets)
+  const [hasTurso, setHasTurso] = useState(false);
+  const [isTestingTurso, setIsTestingTurso] = useState(false);
+  const [tursoTestResult, setTursoTestResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  useEffect(() => {
+    refreshPublicConfig().then(cfg => setHasTurso(cfg.hasTurso)).catch(() => {});
+  }, []);
 
   const handleSaveOpenRouterKeys = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -139,45 +136,36 @@ export default function SettingsPage({
     }
   };
 
-  const handleSaveSupabase = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    updateSupabaseCredentials(supabaseUrl.trim(), supabaseAnonKey.trim());
-    setSupabaseNotice("Supabase credentials saved & client synchronized!");
-    setTimeout(() => setSupabaseNotice(null), 3500);
-  };
-
-  const handleTestSupabase = async () => {
-    if (!supabaseUrl.trim() || !supabaseAnonKey.trim()) {
-      setSupabaseTestResult({
-        success: false,
-        message: "Please enter both Supabase Project URL and Public Anon Key."
-      });
-      return;
-    }
-
-    setIsTestingSupabase(true);
+  const handleTestTurso = async () => {
+    setIsTestingTurso(true);
+    setTursoTestResult(null);
     try {
+      const cfg = await refreshPublicConfig();
+      setHasTurso(cfg.hasTurso);
+      if (!cfg.hasTurso) {
+        setTursoTestResult({
+          success: false,
+          message: "Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Settings -> Secrets first."
+        });
+        return;
+      }
       const res = await fetch('/api/secrets/test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          type: 'supabase',
-          key: supabaseUrl.trim(),
-          anonKey: supabaseAnonKey.trim()
-        })
+        body: JSON.stringify({ type: 'turso', key: 'server-env' })
       });
       const data = await res.json();
-      setSupabaseTestResult({
-        success: data.success,
-        message: data.message || data.error || "Supabase connection test finished."
+      setTursoTestResult({
+        success: Boolean(data.success),
+        message: data.message || data.error || "Turso connection test finished."
       });
     } catch (err: any) {
-      setSupabaseTestResult({
+      setTursoTestResult({
         success: false,
-        message: err?.message || "Failed to test Supabase connection."
+        message: err?.message || "Failed to test Turso connection."
       });
     } finally {
-      setIsTestingSupabase(false);
+      setIsTestingTurso(false);
     }
   };
 
@@ -635,99 +623,67 @@ export default function SettingsPage({
             </div>
           </div>
 
-          {/* Section: Supabase Database & Auth */}
+          {/* Section: Turso Cloud Database */}
           <div className="space-y-4 pt-2 border-t border-neutral-800">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-xs font-black uppercase tracking-widest text-white flex items-center gap-2">
                   <Zap className="w-3.5 h-3.5 text-emerald-400" />
-                  Supabase Database & Authentication
+                  Turso Cloud Database (libSQL)
                 </h2>
                 <p className="text-xs text-neutral-400 mt-1">
-                  Connect your Supabase project to persist spaces, files, message history, and user authentication across sessions.
+                  Server-side SQLite/libSQL database for users, spaces, codebase files, messages, deployments, and usage logs.
                 </p>
               </div>
               <div className={`flex items-center gap-1.5 text-[10px] font-mono px-2.5 py-1 rounded-full border ${
-                supabaseUrl && supabaseAnonKey
+                hasTurso
                   ? 'text-emerald-400 bg-emerald-950/60 border-emerald-800/80'
                   : 'text-neutral-400 bg-neutral-900 border-neutral-800'
               }`}>
                 <CheckCircle2 className="w-3 h-3" />
-                <span>{supabaseUrl && supabaseAnonKey ? 'Configured' : 'Offline Mode'}</span>
+                <span>{hasTurso ? 'Connected' : 'Not Configured'}</span>
               </div>
             </div>
 
-            {supabaseNotice && (
-              <div className="p-3 bg-emerald-950/80 border border-emerald-800 text-emerald-300 text-xs rounded-xl flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>{supabaseNotice}</span>
-              </div>
-            )}
-
             <div className="p-5 rounded-2xl bg-[#141414] border border-[#262626] space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-white">
-                  Supabase Project URL
-                </label>
-                <input
-                  type="text"
-                  value={supabaseUrl}
-                  onChange={(e) => setSupabaseUrl(e.target.value)}
-                  placeholder="https://xyzcompany.supabase.co"
-                  className="w-full bg-neutral-950 border border-neutral-800 focus:border-emerald-500 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-600 font-mono focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-white">
-                  Supabase Public Anon Key
-                </label>
-                <div className="relative">
-                  <input
-                    type={showSupabaseKey ? 'text' : 'password'}
-                    value={supabaseAnonKey}
-                    onChange={(e) => setSupabaseAnonKey(e.target.value)}
-                    placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
-                    className="w-full bg-neutral-950 border border-neutral-800 focus:border-emerald-500 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-600 font-mono pr-10 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowSupabaseKey(!showSupabaseKey)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-300 cursor-pointer"
-                  >
-                    {showSupabaseKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
+              <div className="space-y-2 text-xs text-neutral-300 leading-relaxed">
+                <p>
+                  To keep database credentials private, add these two values in your platform <strong>Secrets / Environment</strong> settings (they are never stored in browser code):
+                </p>
+                <div className="grid grid-cols-1 gap-2 font-mono text-[11px]">
+                  <div className="px-3 py-2 rounded-xl bg-neutral-950 border border-neutral-800 text-neutral-200">
+                    TURSO_DATABASE_URL
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-neutral-950 border border-neutral-800 text-neutral-200">
+                    TURSO_AUTH_TOKEN
+                  </div>
                 </div>
               </div>
 
-              {supabaseTestResult && (
+              {tursoTestResult && (
                 <div className={`p-3 rounded-xl border text-xs font-mono flex items-center gap-2 ${
-                  supabaseTestResult.success
+                  tursoTestResult.success
                     ? 'bg-emerald-950/60 border-emerald-800/80 text-emerald-300'
                     : 'bg-amber-950/60 border-amber-800/80 text-amber-300'
                 }`}>
-                  {supabaseTestResult.success ? <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" /> : <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />}
-                  <span>{supabaseTestResult.message}</span>
+                  {tursoTestResult.success ? <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" /> : <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />}
+                  <span>{tursoTestResult.message}</span>
                 </div>
               )}
 
               <div className="pt-2 flex items-center justify-between">
+                <span className="text-[10px] text-neutral-400 flex items-center gap-1.5">
+                  <Server className="w-3.5 h-3.5 text-neutral-500" />
+                  Schema file: <code className="text-neutral-300">turso-schema.sql</code>
+                </span>
                 <button
                   type="button"
-                  onClick={handleTestSupabase}
-                  disabled={isTestingSupabase || !supabaseUrl.trim() || !supabaseAnonKey.trim()}
-                  className="px-3.5 py-2 rounded-xl bg-neutral-900 border border-neutral-700 hover:border-neutral-500 text-xs font-mono text-neutral-200 transition-all cursor-pointer disabled:opacity-40"
+                  onClick={handleTestTurso}
+                  disabled={isTestingTurso}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
                 >
-                  {isTestingSupabase ? 'Testing Connection...' : 'Test Supabase Connection'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleSaveSupabase()}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  Save & Connect Supabase
+                  {isTestingTurso ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  {isTestingTurso ? 'Testing...' : 'Test Turso Connection'}
                 </button>
               </div>
             </div>

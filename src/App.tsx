@@ -91,7 +91,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import JSZip from 'jszip';
 import Markdown from 'react-markdown';
 import { generateCodeResponse, generateCodeResponseStream, applySurgicalPatch } from './services/gemini';
-import { supabase, getIsSupabaseConfigured } from './lib/supabase';
+import { getIsTursoConfigured, refreshPublicConfig, tursoFetch, getAuthToken, setAuthToken } from './lib/turso';
 import { Message, Space, FileData, AIModel } from './types';
 import { AI_MODELS } from './data/extensions';
 import LandingPage from './components/LandingPage';
@@ -138,15 +138,16 @@ export default function App() {
   const [authOtp, setAuthOtp] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(false);
-  const [supabaseConfigured, setSupabaseConfigured] = useState<boolean>(() => getIsSupabaseConfigured());
-  const isSupabaseConfigured = supabaseConfigured;
+  const [tursoConfigured, setTursoConfigured] = useState<boolean>(() => getIsTursoConfigured());
+  const isTursoConfigured = tursoConfigured;
 
   useEffect(() => {
     const handleConfigChange = (e: any) => {
-      setSupabaseConfigured(Boolean(e.detail?.isConfigured ?? getIsSupabaseConfigured()));
+      setTursoConfigured(Boolean(e.detail?.isConfigured ?? getIsTursoConfigured()));
     };
-    window.addEventListener('gear-supabase-configured-change', handleConfigChange);
-    return () => window.removeEventListener('gear-supabase-configured-change', handleConfigChange);
+    window.addEventListener('gear-turso-configured-change', handleConfigChange);
+    refreshPublicConfig().catch(() => {});
+    return () => window.removeEventListener('gear-turso-configured-change', handleConfigChange);
   }, []);
   const [showShelf, setShowShelf] = useState(false);
   const [connectedIntegrations, setConnectedIntegrations] = useState<string[]>([]);
@@ -167,7 +168,7 @@ export default function App() {
   const [terminalHistory, setTerminalHistory] = useState<Array<{ command: string; output: string; time: string }>>([
     {
       command: 'web:ready',
-      output: 'Gear Studio Web Workspace\nStandard Stack: HTML5, CSS3, JavaScript (ESM), JSON\nEngine: OpenRouter 3-Key Failover Pool (Key 1 -> Key 2 -> Key 3)\nPersistence: Supabase Database & Auth Ready',
+      output: 'Gear Studio Web Workspace\nStandard Stack: HTML5, CSS3, JavaScript (ESM), JSON\nEngine: OpenRouter 3-Key Failover Pool (Key 1 -> Key 2 -> Key 3)\nPersistence: Turso Cloud Database (libSQL) & Auth Ready',
       time: new Date().toLocaleTimeString()
     }
   ]);
@@ -297,7 +298,7 @@ export default function App() {
     if (currentSpace?.id && currentSpace.id !== '0') {
       localStorage.setItem(`gear_env_${currentSpace.id}`, JSON.stringify(varsList));
       
-      // Keep .env.json inside files array as well so it gets backed up/synchronized in Supabase space_files
+      // Keep .env.json inside files array as well so it gets backed up/synchronized in Turso codebase
       const envJsonStr = JSON.stringify(varsList, null, 2);
       setFiles(prev => {
         const idx = prev.findIndex(f => f.name === '.env.json');
@@ -341,7 +342,7 @@ export default function App() {
     setIsViewLoading(true);
     setCurrentPage('view');
     try {
-      if (!isSupabaseConfigured) {
+      if (!isTursoConfigured) {
         const localSpacesStr = localStorage.getItem('gear_spaces_list');
         if (localSpacesStr) {
           try {
@@ -360,34 +361,16 @@ export default function App() {
         throw new Error('Space not found');
       }
 
-      // Try to find space by vercel_project_name (which we use as slug) or ID
-      const { data: spaceData, error: spaceError } = await supabase
-        .from('spaces')
-        .select('*')
-        .or(`vercel_project_name.eq.${slug},id.eq.${slug}`)
-        .single();
-
-      if (spaceError || !spaceData) throw new Error('Space not found');
-
-      const { data: filesData, error: filesError } = await supabase
-        .from('space_files')
-        .select('*')
-        .eq('space_id', spaceData.id);
-
-      if (filesError) throw filesError;
+      const res = await tursoFetch(`/api/db/public/space/${encodeURIComponent(slug)}`);
+      if (!res.ok) throw new Error('Space not found');
+      const payload = await res.json();
+      if (!payload?.space) throw new Error('Space not found');
 
       const space: Space = {
-        id: spaceData.id,
-        name: spaceData.name,
-        updatedAt: new Date(spaceData.updated_at).toLocaleString(),
-        deploymentUrl: spaceData.deployment_url,
-        vercelProjectName: spaceData.vercel_project_name,
-        customDomain: spaceData.custom_domain,
-        status: spaceData.status,
-        isPrivate: spaceData.is_private
+        ...payload.space,
+        updatedAt: payload.space.updatedAt ? new Date(payload.space.updatedAt).toLocaleString() : ''
       };
-
-      const files: FileData[] = (filesData || []).map(f => ({ name: f.file_name, content: f.content }));
+      const files: FileData[] = Array.isArray(payload.files) ? payload.files : [];
       const combined = generateCombinedCode(files);
       setViewCombinedCode(combined);
       setViewSpace({ space, files });
@@ -561,37 +544,34 @@ export default function App() {
     loadSpaceMessages(currentSpace.id);
   }, []);
 
-  // Load spaces from Supabase when user is authenticated and Supabase is configured
+  // Load spaces from Turso when user is authenticated and Turso is configured
   useEffect(() => {
-    if (!session?.user?.id || !isSupabaseConfigured) return;
+    if (!session?.user?.id || !isTursoConfigured || !getAuthToken()) return;
 
     const loadSpaces = async () => {
       try {
-        const { data, error } = await supabase
-          .from('spaces')
-          .select('*')
-          .eq('user_id', session.user.id)
-          .order('updated_at', { ascending: false });
-
-        if (error) {
-          console.warn('Notice loading spaces from Supabase:', error.message);
+        const res = await tursoFetch('/api/db/spaces');
+        if (!res.ok) {
+          console.warn('Notice loading spaces from Turso:', res.status);
           return;
         }
-        if (data && data.length > 0) {
-          const formattedSpaces: Space[] = data.map(s => ({
+        const payload = await res.json();
+        const data = Array.isArray(payload?.spaces) ? payload.spaces : [];
+        if (data.length > 0) {
+          const formattedSpaces: Space[] = data.map((s: any) => ({
             id: s.id,
             name: s.name,
             description: s.description,
-            updatedAt: new Date(s.updated_at).toLocaleString(),
-            deploymentUrl: s.deployment_url,
-            vercelProjectName: s.vercel_project_name,
-            customDomain: s.custom_domain,
+            updatedAt: s.updatedAt ? new Date(s.updatedAt).toLocaleString() : '',
+            deploymentUrl: s.deploymentUrl,
+            vercelProjectName: s.vercelProjectName,
+            customDomain: s.customDomain,
             status: s.status,
-            isPrivate: s.is_private
+            isPrivate: s.isPrivate
           }));
           setSpaces(formattedSpaces);
           localStorage.setItem('gear_spaces_list', JSON.stringify(formattedSpaces));
-          
+
           // If no valid space is selected or current is '0', select the first one
           const currentId = currentSpaceRef.current.id;
           const matching = formattedSpaces.find(s => s.id === currentId);
@@ -606,12 +586,12 @@ export default function App() {
           }
         }
       } catch (err: any) {
-        console.warn('Notice loading spaces from Supabase (using local spaces):', err?.message || err);
+        console.warn('Notice loading spaces from Turso (using local spaces):', err?.message || err);
       }
     };
 
     loadSpaces();
-  }, [session]);
+  }, [session, isTursoConfigured]);
 
   const loadSpaceFiles = async (spaceId: string) => {
     // 1. Immediately read local files for this specific space
@@ -639,36 +619,35 @@ export default function App() {
       setEnvVars([]);
     }
 
-    // 2. Fetch from Supabase if authenticated and Supabase is configured
-    if (isSupabaseConfigured && session?.user?.id && spaceId !== '0') {
+    // 2. Fetch from Turso if authenticated and Turso is configured
+    if (isTursoConfigured && session?.user?.id && getAuthToken() && spaceId !== '0') {
       try {
-        const { data, error } = await supabase
-          .from('space_files')
-          .select('*')
-          .eq('space_id', spaceId);
+        const res = await tursoFetch(`/api/db/spaces/${encodeURIComponent(spaceId)}/files`);
+        if (!res.ok) {
+          console.warn('Notice loading space files from Turso:', res.status);
+        } else {
+          const payload = await res.json();
+          const loadedFiles: FileData[] = Array.isArray(payload?.files) ? payload.files : [];
+          if (loadedFiles.length > 0) {
+            setFiles(loadedFiles);
+            localStorage.setItem(`gear_files_${spaceId}`, JSON.stringify(loadedFiles));
 
-        if (error) {
-          console.warn('Notice loading space files from Supabase:', error.message);
-        } else if (data && data.length > 0) {
-          const loadedFiles = data.map(f => ({ name: f.file_name, content: f.content }));
-          setFiles(loadedFiles);
-          localStorage.setItem(`gear_files_${spaceId}`, JSON.stringify(loadedFiles));
-
-          // Check for .env.json
-          const envFile = loadedFiles.find(f => f.name === '.env.json');
-          if (envFile) {
-            try {
-              const parsed = JSON.parse(envFile.content);
-              if (Array.isArray(parsed)) {
-                setEnvVars(parsed);
-                localStorage.setItem(`gear_env_${spaceId}`, JSON.stringify(parsed));
-              }
-            } catch (e) {}
+            // Check for .env.json
+            const envFile = loadedFiles.find(f => f.name === '.env.json');
+            if (envFile) {
+              try {
+                const parsed = JSON.parse(envFile.content);
+                if (Array.isArray(parsed)) {
+                  setEnvVars(parsed);
+                  localStorage.setItem(`gear_env_${spaceId}`, JSON.stringify(parsed));
+                }
+              } catch (e) {}
+            }
+            return;
           }
-          return;
         }
       } catch (err: any) {
-        console.warn('Notice loading space files from Supabase (using local files):', err?.message || err);
+        console.warn('Notice loading space files from Turso (using local files):', err?.message || err);
       }
     }
 
@@ -834,40 +813,37 @@ document.addEventListener('DOMContentLoaded', () => {
       // Local parse error
     }
 
-    // 2. Fetch strictly from Supabase if authenticated and Supabase is configured
-    if (isSupabaseConfigured && session?.user?.id && spaceId !== '0') {
+    // 2. Fetch strictly from Turso if authenticated and Turso is configured
+    if (isTursoConfigured && session?.user?.id && getAuthToken() && spaceId !== '0') {
       try {
-        const { data, error } = await supabase
-          .from('space_messages')
-          .select('*')
-          .eq('space_id', spaceId)
-          .order('created_at', { ascending: true });
+        const res = await tursoFetch(`/api/db/spaces/${encodeURIComponent(spaceId)}/messages`);
 
         // Ensure user hasn't switched to another space while query was in-flight
         if (activeSpaceIdRef.current !== spaceId) return;
 
-        if (error) {
-          console.warn('Notice loading space messages from Supabase:', error.message);
-        } else if (data && Array.isArray(data)) {
-          // Strictly filter and map messages that belong to this space_id
-          const loadedMessages: Message[] = data
-            .filter(m => m.space_id === spaceId)
-            .map(m => ({
+        if (!res.ok) {
+          console.warn('Notice loading space messages from Turso:', res.status);
+        } else {
+          const payload = await res.json();
+          const data = Array.isArray(payload?.messages) ? payload.messages : null;
+          if (data) {
+            const loadedMessages: Message[] = data.map((m: any) => ({
               id: m.id,
               role: m.role as 'user' | 'ai',
               text: m.text,
               type: m.type as any,
               status: m.status as any
             }));
-          setMessages(loadedMessages);
-          localStorage.setItem(`gear_messages_${spaceId}`, JSON.stringify(loadedMessages));
-        } else if (!foundLocal) {
-          if (activeSpaceIdRef.current === spaceId) {
-            setMessages([]);
+            setMessages(loadedMessages);
+            localStorage.setItem(`gear_messages_${spaceId}`, JSON.stringify(loadedMessages));
+          } else if (!foundLocal) {
+            if (activeSpaceIdRef.current === spaceId) {
+              setMessages([]);
+            }
           }
         }
       } catch (err: any) {
-        console.warn('Notice loading space messages from Supabase (using local messages):', err?.message || err);
+        console.warn('Notice loading space messages from Turso (using local messages):', err?.message || err);
       }
     }
   };
@@ -916,73 +892,27 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }, [currentSpace?.id, messages]);
 
-  const syncSpaceToSupabase = async (space: Space, spaceFiles: FileData[], spaceMessages: Message[]) => {
-    if (!isSupabaseConfigured || !session?.user?.id || space.id === '0') return;
+  const syncSpaceToTurso = async (space: Space, spaceFiles: FileData[], spaceMessages: Message[]) => {
+    if (!isTursoConfigured || !session?.user?.id || !getAuthToken() || space.id === '0') return;
     // Strictly guard: only sync if this space is still the active space
     if (activeSpaceIdRef.current !== space.id) return;
 
     try {
       setIsSyncing(true);
-      // 1. Upsert Space
-      const { error: spaceError } = await supabase
-        .from('spaces')
-        .upsert({
-          id: space.id,
-          user_id: session.user.id,
-          name: space.name,
-          description: space.description,
-          deployment_url: space.deploymentUrl,
-          status: space.status || 'draft',
-          is_private: space.isPrivate ?? true,
-          updated_at: new Date().toISOString()
-        });
-
-      if (spaceError) {
-        console.warn('Notice syncing space metadata:', spaceError.message);
-        return;
-      }
-
-      // 2. Sync Files
-      for (const file of spaceFiles) {
-        if (activeSpaceIdRef.current !== space.id) return;
-        const { error: fileError } = await supabase
-          .from('space_files')
-          .upsert({
-            space_id: space.id,
-            file_name: file.name,
-            content: file.content,
-            updated_at: new Date().toISOString()
-          }, { onConflict: 'space_id,file_name' });
-        
-        if (fileError) {
-          console.warn('Notice syncing file:', file.name, fileError.message);
-        }
-      }
-
-      // 3. Sync Messages strictly tagged for space.id
-      if (spaceMessages.length > 0 && activeSpaceIdRef.current === space.id) {
-        const messagesToSync = spaceMessages
-          .filter(m => m.text && m.text.trim())
-          .map(m => ({
-            id: m.id,
-            space_id: space.id,
-            role: m.role,
-            text: m.text,
-            type: m.type || 'text',
-            status: m.status || 'done',
-            created_at: new Date().toISOString()
-          }));
-
-        const { error: msgError } = await supabase
-          .from('space_messages')
-          .upsert(messagesToSync, { onConflict: 'id' });
-
-        if (msgError) {
-          console.warn('Notice syncing messages:', msgError.message);
-        }
+      const res = await tursoFetch(`/api/db/spaces/${encodeURIComponent(space.id)}/sync`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          space,
+          files: spaceFiles,
+          messages: spaceMessages.filter(m => m.text && m.text.trim())
+        })
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        console.warn('Notice syncing to Turso:', errData?.error || res.status);
       }
     } catch (err: any) {
-      console.warn('Notice syncing to Supabase (saved locally):', err?.message || err);
+      console.warn('Notice syncing to Turso (saved locally):', err?.message || err);
     } finally {
       setIsSyncing(false);
     }
@@ -992,11 +922,11 @@ document.addEventListener('DOMContentLoaded', () => {
   useEffect(() => {
     const timer = setTimeout(() => {
       if (currentSpace.id !== '0' && currentSpace.id === activeSpaceIdRef.current) {
-        syncSpaceToSupabase(currentSpace, files, messages);
+        syncSpaceToTurso(currentSpace, files, messages);
       }
     }, 2000);
     return () => clearTimeout(timer);
-  }, [currentSpace, files, messages, session]);
+  }, [currentSpace, files, messages, session, isTursoConfigured]);
 
   const handleCreateSpace = async () => {
     if (!newSpaceName.trim()) return;
@@ -1178,7 +1108,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setShowPreview(true);
 
     if (session?.user?.id) {
-      await syncSpaceToSupabase(newSpace, initialFiles, []);
+      await syncSpaceToTurso(newSpace, initialFiles, []);
     }
   };
 
@@ -1384,13 +1314,11 @@ document.addEventListener('DOMContentLoaded', () => {
     localStorage.removeItem(`gear_files_${id}`);
     localStorage.removeItem(`gear_env_${id}`);
     
-    if (isSupabaseConfigured && session?.user?.id) {
+    if (isTursoConfigured && session?.user?.id && getAuthToken()) {
       try {
-        await supabase.from('space_messages').delete().eq('space_id', id);
-        await supabase.from('space_files').delete().eq('space_id', id);
-        await supabase.from('spaces').delete().eq('id', id);
+        await tursoFetch(`/api/db/spaces/${encodeURIComponent(id)}`, { method: 'DELETE' });
       } catch (err: any) {
-        console.warn('Notice deleting space from Supabase:', err?.message || err);
+        console.warn('Notice deleting space from Turso:', err?.message || err);
       }
     }
 
@@ -1483,51 +1411,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }, [messages]);
 
   useEffect(() => {
-    // 1. Try Supabase session if configured
-    if (isSupabaseConfigured) {
-      supabase.auth.getSession()
-        .then((res) => {
-          if (res?.data?.session) {
-            setSession(res.data.session);
-          } else {
-            // Check fallback local session if any
-            try {
-              const stored = localStorage.getItem('gear_auth_session');
-              if (stored) {
-                const parsed = JSON.parse(stored);
-                if (parsed?.user) setSession(parsed);
-              }
-            } catch (e) {}
-          }
-        })
-        .catch((err) => {
-          console.warn('Initial session check note:', err?.message || err);
-          try {
-            const stored = localStorage.getItem('gear_auth_session');
-            if (stored) {
-              const parsed = JSON.parse(stored);
-              if (parsed?.user) setSession(parsed);
-            }
-          } catch (e) {}
-        });
-
-      let unsubscribe: (() => void) | undefined;
-      try {
-        const { data } = supabase.auth.onAuthStateChange((_event, session) => {
-          if (session) {
-            setSession(session);
-          }
-        });
-        unsubscribe = () => data?.subscription?.unsubscribe();
-      } catch (err) {
-        console.warn('Supabase auth state listener note:', err);
-      }
-
-      return () => {
-        if (unsubscribe) unsubscribe();
-      };
-    } else {
-      // 2. Local session recovery when Supabase is not configured
+    const recoverLocalSession = () => {
       try {
         const stored = localStorage.getItem('gear_auth_session');
         if (stored) {
@@ -1537,8 +1421,30 @@ document.addEventListener('DOMContentLoaded', () => {
           }
         }
       } catch (e) {}
+    };
+
+    // 1. Verify active Turso session token if configured
+    if (isTursoConfigured && getAuthToken()) {
+      tursoFetch('/api/auth/me')
+        .then(async (res) => {
+          if (res.ok) {
+            const data = await res.json();
+            if (data?.user) {
+              setSession({ user: data.user });
+              return;
+            }
+          }
+          setAuthToken(null);
+          recoverLocalSession();
+        })
+        .catch(() => {
+          recoverLocalSession();
+        });
+    } else {
+      // 2. Local session recovery when Turso is not configured or not signed in
+      recoverLocalSession();
     }
-  }, []);
+  }, [isTursoConfigured]);
 
   // Enforce mandatory authentication: redirect unauthenticated users to auth unless on landing or view
   useEffect(() => {
@@ -1554,18 +1460,27 @@ document.addEventListener('DOMContentLoaded', () => {
     setIsAuthLoading(true);
     setAuthError(null);
     try {
-      if (isSupabaseConfigured) {
-        const { error, data } = await supabase.auth.signUp({
-          email: authEmail,
-          password: authPassword,
+      if (isTursoConfigured) {
+        const res = await fetch('/api/auth/signup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: authEmail,
+            password: authPassword,
+            username: authEmail.split('@')[0] || undefined
+          })
         });
-        if (error) throw error;
-        if (data?.session) {
-          setSession(data.session);
-          setCurrentPage('dashboard');
-        } else {
-          setAuthStep('otp');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error || 'Could not create account.');
+        if (data?.token) {
+          setAuthToken(data.token);
         }
+        localStorage.removeItem('gear_auth_session');
+        if (data?.user) {
+          setSession({ user: data.user });
+          localStorage.setItem('gear_ai_user_name', data.user.user_metadata?.username || authEmail.split('@')[0] || 'developer');
+        }
+        setCurrentPage('dashboard');
       } else {
         if (!authEmail || !authPassword) {
           throw new Error('Please enter a valid email and password');
@@ -1610,31 +1525,24 @@ document.addEventListener('DOMContentLoaded', () => {
     setIsAuthLoading(true);
     setAuthError(null);
     try {
-      if (isSupabaseConfigured) {
-        const { error, data: { session } } = await supabase.auth.verifyOtp({
-          email: authEmail,
-          token: authOtp,
-          type: 'signup',
-        });
-        if (error) throw error;
-        setSession(session);
-        setCurrentPage('dashboard');
-      } else {
-        if (authOtp.length < 4) {
-          throw new Error('Please enter a valid verification code');
-        }
-        const username = authEmail.split('@')[0] || 'developer';
-        const newSession = {
-          user: {
-            id: 'usr_' + Math.random().toString(36).substring(2, 11),
-            email: authEmail,
-            user_metadata: { username }
-          }
-        };
-        localStorage.setItem('gear_auth_session', JSON.stringify(newSession));
-        setSession(newSession);
-        setCurrentPage('dashboard');
+      if (isTursoConfigured) {
+        setAuthStep('login');
+        throw new Error('Please sign in with your email and password.');
       }
+      if (authOtp.length < 4) {
+        throw new Error('Please enter a valid verification code');
+      }
+      const username = authEmail.split('@')[0] || 'developer';
+      const newSession = {
+        user: {
+          id: 'usr_' + Math.random().toString(36).substring(2, 11),
+          email: authEmail,
+          user_metadata: { username }
+        }
+      };
+      localStorage.setItem('gear_auth_session', JSON.stringify(newSession));
+      setSession(newSession);
+      setCurrentPage('dashboard');
     } catch (err: any) {
       setAuthError(err.message);
     } finally {
@@ -1647,14 +1555,24 @@ document.addEventListener('DOMContentLoaded', () => {
     setIsAuthLoading(true);
     setAuthError(null);
     try {
-      if (isSupabaseConfigured) {
-        const { error, data } = await supabase.auth.signInWithPassword({
-          email: authEmail,
-          password: authPassword,
+      if (isTursoConfigured) {
+        const res = await fetch('/api/auth/signin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: authEmail,
+            password: authPassword
+          })
         });
-        if (error) throw error;
-        if (data?.session) {
-          setSession(data.session);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data?.error || 'Invalid email or password.');
+        if (data?.token) {
+          setAuthToken(data.token);
+        }
+        localStorage.removeItem('gear_auth_session');
+        if (data?.user) {
+          setSession({ user: data.user });
+          localStorage.setItem('gear_ai_user_name', data.user.user_metadata?.username || authEmail.split('@')[0] || 'developer');
         }
         setCurrentPage('dashboard');
       } else {
@@ -1709,11 +1627,12 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   const handleLogout = async () => {
-    if (isSupabaseConfigured) {
+    if (isTursoConfigured && getAuthToken()) {
       try {
-        await supabase.auth.signOut();
+        await tursoFetch('/api/auth/signout', { method: 'POST' });
       } catch (e) {}
     }
+    setAuthToken(null);
     localStorage.removeItem('gear_auth_session');
     setSession(null);
     setCurrentPage('landing');
@@ -2508,7 +2427,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setSpaces(prev => prev.map(s => s.id === currentSpace.id ? updatedSpace : s));
         
         if (session?.user?.id) {
-          await syncSpaceToSupabase(updatedSpace, files, messages);
+          await syncSpaceToTurso(updatedSpace, files, messages);
         }
         
         setCurrentPage('chat');
@@ -2578,7 +2497,7 @@ document.addEventListener('DOMContentLoaded', () => {
           setSpaces(prev => prev.map(s => s.id === currentSpace.id ? updatedSpace : s));
           
           if (session?.user?.id) {
-            await syncSpaceToSupabase(updatedSpace, files, messages);
+            await syncSpaceToTurso(updatedSpace, files, messages);
           }
         }
     }
@@ -2598,25 +2517,25 @@ document.addEventListener('DOMContentLoaded', () => {
     setCurrentPage('chat');
   };
 
-  const syncDeploymentToSupabase = async (spaceId: string, url: string, inspectUrl: string | null) => {
-    if (!isSupabaseConfigured || !session?.user?.id || spaceId === '0') return;
+  const syncDeploymentToTurso = async (spaceId: string, url: string, inspectUrl: string | null) => {
+    if (!isTursoConfigured || !session?.user?.id || !getAuthToken() || spaceId === '0') return;
 
     try {
-      const { error } = await supabase
-        .from('deployments')
-        .insert({
-          space_id: spaceId,
-          url: url,
-          inspect_url: inspectUrl,
-          status: 'ready',
-          created_at: new Date().toISOString()
-        });
-
-      if (error) {
-        console.warn('Notice syncing deployment to Supabase:', error.message);
+      const res = await tursoFetch('/api/db/deployments', {
+        method: 'POST',
+        body: JSON.stringify({
+          spaceId,
+          url,
+          inspectUrl,
+          platform: 'render'
+        })
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        console.warn('Notice syncing deployment to Turso:', errData?.error || res.status);
       }
     } catch (err: any) {
-      console.warn('Notice syncing deployment to Supabase:', err?.message || err);
+      console.warn('Notice syncing deployment to Turso:', err?.message || err);
     }
   };
 
@@ -2640,18 +2559,17 @@ document.addEventListener('DOMContentLoaded', () => {
     setIsDeploying(true);
     setShowDeployModal(false);
     try {
-      // 1. Check if slug is already taken by another space (if Supabase is configured)
-      if (isSupabaseConfigured) {
+      // 1. Check if slug is already taken by another space (if Turso is configured)
+      if (isTursoConfigured && getAuthToken()) {
         try {
-          const { data: existingSpace } = await supabase
-            .from('spaces')
-            .select('id')
-            .eq('vercel_project_name', slug)
-            .neq('id', currentSpace.id)
-            .maybeSingle();
-            
-          if (existingSpace) {
-            throw new Error(`The URL gearstudio.space/${slug} is already taken. Please choose a different name.`);
+          const checkRes = await tursoFetch(
+            `/api/db/spaces/check-slug?slug=${encodeURIComponent(slug)}&excludeId=${encodeURIComponent(currentSpace.id)}`
+          );
+          if (checkRes.ok) {
+            const checkData = await checkRes.json();
+            if (checkData?.available === false) {
+              throw new Error(`The URL gearstudio.space/${slug} is already taken. Please choose a different name.`);
+            }
           }
         } catch (checkErr: any) {
           if (checkErr.message?.includes('already taken')) throw checkErr;
@@ -2690,8 +2608,8 @@ document.addEventListener('DOMContentLoaded', () => {
       setSpaces(prev => prev.map(s => s.id === currentSpace.id ? updatedSpace : s));
       
       if (session?.user?.id) {
-        await syncSpaceToSupabase(updatedSpace, files, messages);
-        await syncDeploymentToSupabase(currentSpace.id, folderUrl, data.inspectUrl);
+        await syncSpaceToTurso(updatedSpace, files, messages);
+        await syncDeploymentToTurso(currentSpace.id, folderUrl, data.inspectUrl);
       }
       
       const aiMessage: Message = {
@@ -2718,22 +2636,21 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   };
 
-  const logUsageToSupabase = async (model: string, promptTokens?: number, completionTokens?: number) => {
-    if (!isSupabaseConfigured || !session?.user?.id) return;
+  const logUsageToTurso = async (model: string, promptTokens?: number, completionTokens?: number) => {
+    if (!isTursoConfigured || !session?.user?.id || !getAuthToken()) return;
 
     try {
-      await supabase
-        .from('usage_logs')
-        .insert({
-          user_id: session.user.id,
-          space_id: currentSpace.id === '0' ? null : currentSpace.id,
-          model: model,
-          prompt_tokens: promptTokens,
-          completion_tokens: completionTokens,
-          created_at: new Date().toISOString()
-        });
+      await tursoFetch('/api/db/usage', {
+        method: 'POST',
+        body: JSON.stringify({
+          spaceId: currentSpace.id === '0' ? null : currentSpace.id,
+          model,
+          promptTokens,
+          completionTokens
+        })
+      });
     } catch (err: any) {
-      console.warn('Notice logging usage to Supabase:', err?.message || err);
+      console.warn('Notice logging usage to Turso:', err?.message || err);
     }
   };
 
@@ -2926,17 +2843,17 @@ document.addEventListener('DOMContentLoaded', () => {
         localStorage.setItem(`gear_messages_${newSpaceId}`, JSON.stringify(updatedMessages));
 
         if (session?.user?.id) {
-          await syncSpaceToSupabase(newSpace, files, updatedMessages);
+          await syncSpaceToTurso(newSpace, files, updatedMessages);
         }
       } else if (currentSpace.id !== '0') {
         localStorage.setItem(`gear_messages_${currentSpace.id}`, JSON.stringify(updatedMessages));
         if (session?.user?.id) {
-          await syncSpaceToSupabase(currentSpace, files, updatedMessages);
+          await syncSpaceToTurso(currentSpace, files, updatedMessages);
         }
       }
 
       if (session?.user?.id) {
-        await logUsageToSupabase('iconic');
+        await logUsageToTurso('iconic');
       }
 
     } catch (error: any) {
@@ -3087,7 +3004,7 @@ document.addEventListener('DOMContentLoaded', () => {
         setAuthOtp={setAuthOtp}
         authError={authError}
         isAuthLoading={isAuthLoading}
-        isSupabaseConfigured={isSupabaseConfigured}
+        isTursoConfigured={isTursoConfigured}
         handleSignUp={handleSignUp}
         handleVerifyOtp={handleVerifyOtp}
         handleLogin={handleLogin}
@@ -5483,9 +5400,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     disabled={isPushingToTeam}
                     onClick={async () => {
                       setIsPushingToTeam(true);
-                      // Perform Supabase sync if user logged in
+                      // Perform Turso sync if user logged in
                       if (session?.user?.id) {
-                        await syncSpaceToSupabase(currentSpace, files, messages);
+                        await syncSpaceToTurso(currentSpace, files, messages);
                       }
                       setTimeout(() => {
                         setIsPushingToTeam(false);
