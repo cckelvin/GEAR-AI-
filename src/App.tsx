@@ -91,7 +91,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import JSZip from 'jszip';
 import Markdown from 'react-markdown';
 import { generateCodeResponse, generateCodeResponseStream, applySurgicalPatch } from './services/gemini';
-import { supabase, isSupabaseConfigured } from './lib/supabase';
+import { supabase, getIsSupabaseConfigured } from './lib/supabase';
 import { Message, Space, FileData, AIModel } from './types';
 import { AI_MODELS } from './data/extensions';
 import LandingPage from './components/LandingPage';
@@ -138,6 +138,16 @@ export default function App() {
   const [authOtp, setAuthOtp] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(false);
+  const [supabaseConfigured, setSupabaseConfigured] = useState<boolean>(() => getIsSupabaseConfigured());
+  const isSupabaseConfigured = supabaseConfigured;
+
+  useEffect(() => {
+    const handleConfigChange = (e: any) => {
+      setSupabaseConfigured(Boolean(e.detail?.isConfigured ?? getIsSupabaseConfigured()));
+    };
+    window.addEventListener('gear-supabase-configured-change', handleConfigChange);
+    return () => window.removeEventListener('gear-supabase-configured-change', handleConfigChange);
+  }, []);
   const [showShelf, setShowShelf] = useState(false);
   const [connectedIntegrations, setConnectedIntegrations] = useState<string[]>([]);
   const [integrationsTab, setIntegrationsTab] = useState<'builtin' | 'plugins'>('builtin');
@@ -157,7 +167,7 @@ export default function App() {
   const [terminalHistory, setTerminalHistory] = useState<Array<{ command: string; output: string; time: string }>>([
     {
       command: 'web:ready',
-      output: 'Gear Studio Web Workspace\nStandard Stack: HTML5, CSS3, JavaScript (ESM), JSON\nEngine: ionic (Deep Architect) & iconic (Speed Engine)',
+      output: 'Gear Studio Web Workspace\nStandard Stack: HTML5, CSS3, JavaScript (ESM), JSON\nEngine: OpenRouter 3-Key Failover Pool (Key 1 -> Key 2 -> Key 3)\nPersistence: Supabase Database & Auth Ready',
       time: new Date().toLocaleTimeString()
     }
   ]);

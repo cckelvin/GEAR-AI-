@@ -1,14 +1,22 @@
 
 import express from 'express';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 
 dotenv.config();
+if (fs.existsSync('.env.local')) {
+  try { dotenv.config({ path: '.env.local', override: true }); } catch (e) {}
+}
+if (fs.existsSync('.env.production')) {
+  try { dotenv.config({ path: '.env.production', override: false }); } catch (e) {}
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const distPath = path.join(__dirname, 'dist');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -16,10 +24,19 @@ const PORT = process.env.PORT || 3000;
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// Environment Variables & Secrets
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || process.env.API_KEY || '';
-const SUPABASE_URL = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '';
-const SUPABASE_KEY = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || '';
+// Helper for dynamic environment variable resolution across multiple environments & aliases
+const getDynamicEnv = (names) => {
+  for (const n of names) {
+    if (process.env[n] && process.env[n].trim()) return process.env[n].trim();
+  }
+  return '';
+};
+
+// Dynamic secret resolvers
+const getGeminiApiKey = () => getDynamicEnv(['GEMINI_API_KEY', 'VITE_GEMINI_API_KEY', 'API_KEY']);
+const getSupabaseUrl = () => getDynamicEnv(['VITE_SUPABASE_URL', 'SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_URL']);
+const getSupabaseKey = () => getDynamicEnv(['VITE_SUPABASE_ANON_KEY', 'SUPABASE_ANON_KEY', 'SUPABASE_KEY', 'VITE_SUPABASE_KEY', 'SUPABASE_API_KEY']);
+
 const VERCEL_TOKEN = process.env.VERCEL_TOKEN || '';
 const VERCEL_TEAM_ID = process.env.VERCEL_TEAM_ID || '';
 const RENDER_API_KEY = process.env.RENDER_API_KEY || '';
@@ -27,22 +44,126 @@ const SPACESHIP_API_KEY = process.env.SPACESHIP_API_KEY || '';
 const SPACESHIP_API_SECRET = process.env.SPACESHIP_API_SECRET || '';
 const SPACESHIP_API_URL = (process.env.SPACESHIP_API_URL || "https://api.spaceship.com/v1").replace(/\/$/, "");
 
-// Helper to obtain Gemini client instance
+// Helper to obtain OpenRouter 3-key failover pool in priority order
+const getOpenRouterKeyPool = (req) => {
+  const headerKey1 = req?.headers?.['x-openrouter-key-1'] || req?.headers?.['x-openrouter-key'];
+  const headerKey2 = req?.headers?.['x-openrouter-key-2'];
+  const headerKey3 = req?.headers?.['x-openrouter-key-3'];
+  const bodyKeys = Array.isArray(req?.body?.openrouterKeys) ? req.body.openrouterKeys : [];
+
+  const envKey1 = getDynamicEnv(['OPENROUTER_API_KEY_1', 'VITE_OPENROUTER_API_KEY_1', 'OPENROUTER_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY']);
+  const envKey2 = getDynamicEnv(['OPENROUTER_API_KEY_2', 'VITE_OPENROUTER_API_KEY_2', 'OPENROUTER_KEY_2']);
+  const envKey3 = getDynamicEnv(['OPENROUTER_API_KEY_3', 'VITE_OPENROUTER_API_KEY_3', 'OPENROUTER_KEY_3']);
+
+  const rawKeys = [
+    headerKey1 || envKey1,
+    headerKey2 || envKey2,
+    headerKey3 || envKey3,
+    ...bodyKeys
+  ];
+
+  return Array.from(
+    new Set(
+      rawKeys
+        .map(k => (typeof k === 'string' ? k.trim() : ''))
+        .filter(k => k && k !== 'undefined' && k !== 'null' && k.length > 5)
+    )
+  ).slice(0, 3);
+};
+
+// Default NVIDIA Nemotron models available via OpenRouter
+const NVIDIA_MODELS = {
+  ultra: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+  vision: 'nvidia/nemotron-3.5-super-vl:free',
+  lightning: 'nvidia/nemotron-3.5-lightning:free',
+};
+
+const getOpenRouterModelCandidates = (requestedModel, options = {}) => {
+  const envModel = getDynamicEnv(['OPENROUTER_MODEL', 'VITE_OPENROUTER_MODEL']);
+  const candidates = [];
+
+  if (requestedModel && typeof requestedModel === 'string' && requestedModel.includes('/')) {
+    candidates.push(requestedModel.trim());
+  }
+  if (envModel && envModel.includes('/')) {
+    candidates.push(envModel);
+  }
+
+  if (options?.hasImages) {
+    candidates.push(NVIDIA_MODELS.vision, NVIDIA_MODELS.ultra, NVIDIA_MODELS.lightning);
+  } else if (requestedModel === 'ionic') {
+    candidates.push(NVIDIA_MODELS.ultra, NVIDIA_MODELS.vision, NVIDIA_MODELS.lightning);
+  } else {
+    candidates.push(NVIDIA_MODELS.lightning, NVIDIA_MODELS.ultra, NVIDIA_MODELS.vision);
+  }
+
+  return Array.from(new Set(candidates.filter(Boolean)));
+};
+
+const getOpenRouterModel = (requestedModel, options = {}) => {
+  return getOpenRouterModelCandidates(requestedModel, options)[0];
+};
+
+// Format messages for OpenRouter OpenAI-compatible API
+const formatOpenRouterMessages = (rawMessages, systemInstruction) => {
+  const messages = [];
+  let sysText = systemInstruction || '';
+
+  if (Array.isArray(rawMessages)) {
+    for (const msg of rawMessages) {
+      if (!msg) continue;
+      if (msg.role === 'system') {
+        if (!sysText) {
+          sysText = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content);
+        }
+        continue;
+      }
+      const role = (msg.role === 'assistant' || msg.role === 'model') ? 'assistant' : 'user';
+      let content = '';
+      if (typeof msg.content === 'string') {
+        content = msg.content;
+      } else if (Array.isArray(msg.content)) {
+        content = msg.content.map(c => typeof c === 'string' ? c : (c.text || '')).join('\n');
+      } else if (msg.content) {
+        content = String(msg.content);
+      }
+      if (content) {
+        messages.push({ role, content });
+      }
+    }
+  }
+
+  if (sysText) {
+    messages.unshift({ role: 'system', content: sysText });
+  }
+
+  if (messages.length === 0) {
+    messages.push({ role: 'user', content: 'Hello' });
+  }
+
+  return messages;
+};
+
+// Helper to obtain Gemini client instance (secondary fallback)
 const getGeminiClient = (req) => {
   const customKey = req?.headers?.['x-gemini-key'] || req?.headers?.['x-groq-key'];
-  const effectiveKey = customKey || GEMINI_API_KEY;
-  if (!effectiveKey) return null;
-  return new GoogleGenAI({ apiKey: effectiveKey });
+  const effectiveKey = customKey || getGeminiApiKey();
+  if (effectiveKey) {
+    return new GoogleGenAI({ apiKey: effectiveKey });
+  }
+  try {
+    return new GoogleGenAI();
+  } catch (e) {
+    return null;
+  }
 };
 
 // Map requested model to candidates:
-// ionic: Gemini 3 Flash (gemini-3-flash-preview, fallback to gemini-3.8-flash, gemini-3.5-flash)
-// iconic: Gemini 3.1 Flash Lite (main), Gemini 3.5 Flash Lite (fallback)
 const getGeminiModelCandidates = (requestedModel) => {
   if (requestedModel === 'ionic' || requestedModel === 'gemini-3-flash' || requestedModel === 'gemini-3-flash-preview') {
-    return ['gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash'];
+    return ['gemini-3.8-flash', 'gemini-3.1-pro-preview'];
   }
-  return ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+  return ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 };
 
 // Helper to format raw chat messages into @google/genai contents
@@ -75,21 +196,55 @@ const formatGeminiContents = (rawMessages) => {
   return contents;
 };
 
-// GET / - Health Check
-app.get('/', (req, res, next) => {
-  if (req.headers.accept && req.headers.accept.includes('text/html')) {
-    return next(); // Fall through to static serving or space serving
-  }
-  res.send('Gear AI backend is working 🚀');
-});
-
-// POST /ask - Legacy proxy routed to primary intelligence engine
+// POST /ask - Legacy proxy routed to OpenRouter NVIDIA 3-key pool (with Gemini fallback)
 app.post('/ask', async (req, res) => {
   const { message } = req.body;
   if (!message) return res.status(400).json({ error: "Message is required" });
-  
+
+  const keyPool = getOpenRouterKeyPool(req);
+  if (keyPool.length > 0) {
+    const modelCandidates = getOpenRouterModelCandidates('iconic');
+    const invalidKeyIndices = new Set();
+
+    for (const mod of modelCandidates) {
+      for (let idx = 0; idx < keyPool.length; idx++) {
+        if (invalidKeyIndices.has(idx)) continue;
+        try {
+          const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${keyPool[idx]}`,
+              "HTTP-Referer": "https://gearstudio.space",
+              "X-Title": "Gear Studio",
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              model: mod,
+              messages: [{ role: 'user', content: String(message) }],
+              stream: false
+            })
+          });
+
+          if (response.status === 401 || response.status === 403) {
+            invalidKeyIndices.add(idx);
+            continue;
+          }
+          if (!response.ok) continue;
+
+          const data = await response.json();
+          const text = data.choices?.[0]?.message?.content || '';
+          if (text) {
+            return res.json({ text, model: mod, keyUsed: `Key ${idx + 1}` });
+          }
+        } catch (err) {
+          console.warn(`OpenRouter /ask (${mod}, Key ${idx + 1}) failed:`, err.message);
+        }
+      }
+    }
+  }
+
   const client = getGeminiClient(req);
-  if (!client) return res.status(500).json({ error: "Gemini API key not configured in secrets." });
+  if (!client) return res.status(500).json({ error: "No OpenRouter or Gemini API key configured in secrets." });
 
   const modelCandidates = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
   for (const mod of modelCandidates) {
@@ -106,14 +261,14 @@ app.post('/ask', async (req, res) => {
   res.status(500).json({ error: "Failed to generate answer" });
 });
 
-// Stream handler for Gemini SSE streaming
-const handleStream = async (req, res) => {
+// Fallback Gemini stream handler
+const handleGeminiStream = async (req, res) => {
   const { messages, model, systemInstruction } = req.body;
   const client = getGeminiClient(req);
 
   if (!client) {
     return res.status(500).json({ 
-      error: "No Gemini API key found. Please verify your GEMINI_API_KEY secret." 
+      error: "No AI API key found. Please configure OpenRouter or Gemini credentials." 
     });
   }
 
@@ -157,7 +312,7 @@ const handleStream = async (req, res) => {
       break;
     } catch (err) {
       lastErr = err;
-      console.warn(`Gemini streaming attempt with ${mod} failed:`, err.message);
+      console.warn(`Gemini fallback streaming attempt with ${mod} failed:`, err.message);
     }
   }
 
@@ -172,17 +327,163 @@ const handleStream = async (req, res) => {
   }
 };
 
-app.post('/api/gemini/stream', handleStream);
-app.post('/api/groq/stream', handleStream);
+// OpenRouter SSE Stream handler with sequential 3-key failover across NVIDIA models
+const handleOpenRouterStream = async (req, res) => {
+  const { messages, model, systemInstruction, hasImages } = req.body;
+  const keyPool = getOpenRouterKeyPool(req);
 
-// Non-streaming generate handler
-const handleGenerate = async (req, res) => {
+  // If no OpenRouter keys configured, try Gemini fallback
+  if (keyPool.length === 0) {
+    const geminiClient = getGeminiClient(req);
+    if (geminiClient) {
+      return handleGeminiStream(req, res);
+    }
+    return res.status(500).json({ 
+      error: "No OpenRouter API key found. Please configure OPENROUTER_API_KEY_1, OPENROUTER_API_KEY_2, or OPENROUTER_API_KEY_3 in environment or settings." 
+    });
+  }
+
+  const modelCandidates = getOpenRouterModelCandidates(model, { hasImages: Boolean(hasImages) });
+  const formattedMessages = formatOpenRouterMessages(messages, systemInstruction);
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+
+  let streamedSuccessfully = false;
+  const attemptErrors = [];
+  const invalidKeyIndices = new Set();
+
+  // Try each NVIDIA model candidate across the 3-key pool (Key 1 -> Key 2 -> Key 3)
+  for (const selectedModel of modelCandidates) {
+    for (let idx = 0; idx < keyPool.length; idx++) {
+      if (invalidKeyIndices.has(idx)) continue;
+      const currentKey = keyPool[idx];
+      const keyLabel = `Key ${idx + 1}`;
+      console.log(`[OpenRouter Stream] Attempting ${selectedModel} with ${keyLabel}...`);
+
+      let emittedAnyText = false;
+      try {
+        const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${currentKey}`,
+            "HTTP-Referer": "https://gearstudio.space",
+            "X-Title": "Gear Studio",
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: selectedModel,
+            messages: formattedMessages,
+            stream: true,
+            temperature: 0.7
+          })
+        });
+
+        if (!response.ok) {
+          const errorText = await response.text().catch(() => '');
+          console.warn(`[OpenRouter Stream] ${keyLabel} (${selectedModel}) failed (HTTP ${response.status}): ${errorText.slice(0, 150)}`);
+          attemptErrors.push(`${keyLabel} [${selectedModel}] (HTTP ${response.status}): ${errorText.slice(0, 100)}`);
+          if (response.status === 401 || response.status === 403) {
+            invalidKeyIndices.add(idx);
+          }
+          continue;
+        }
+
+        if (!response.body) {
+          attemptErrors.push(`${keyLabel} [${selectedModel}]: Response body is empty`);
+          continue;
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let streamError = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data: ')) continue;
+            const dataStr = trimmed.slice(6).trim();
+            if (dataStr === '[DONE]') break;
+            try {
+              const parsed = JSON.parse(dataStr);
+              if (parsed.error) {
+                streamError = parsed.error.message || JSON.stringify(parsed.error);
+                break;
+              }
+              const textChunk = parsed.choices?.[0]?.delta?.content || '';
+              if (textChunk) {
+                emittedAnyText = true;
+                res.write(`data: ${JSON.stringify({ text: textChunk })}\n\n`);
+              }
+            } catch (e) {}
+          }
+          if (streamError) break;
+        }
+
+        if (streamError && !emittedAnyText) {
+          console.warn(`[OpenRouter Stream] ${keyLabel} (${selectedModel}) stream error: ${streamError}`);
+          attemptErrors.push(`${keyLabel} [${selectedModel}]: ${streamError}`);
+          continue;
+        }
+
+        if (!emittedAnyText) {
+          attemptErrors.push(`${keyLabel} [${selectedModel}]: Stream ended without content`);
+          continue;
+        }
+
+        res.write(`data: [DONE]\n\n`);
+        res.end();
+        streamedSuccessfully = true;
+        return;
+      } catch (err) {
+        console.warn(`[OpenRouter Stream] ${keyLabel} (${selectedModel}) request error:`, err.message);
+        attemptErrors.push(`${keyLabel} [${selectedModel}]: ${err.message}`);
+        if (emittedAnyText) {
+          res.write(`data: [DONE]\n\n`);
+          res.end();
+          streamedSuccessfully = true;
+          return;
+        }
+      }
+    }
+  }
+
+  // If all OpenRouter keys/NVIDIA models failed, try Gemini fallback if available
+  if (!streamedSuccessfully) {
+    const geminiClient = getGeminiClient(req);
+    if (geminiClient) {
+      console.warn('[OpenRouter] All OpenRouter keys/models exhausted. Falling back to server Gemini client...');
+      return handleGeminiStream(req, res);
+    }
+
+    const combinedMsg = `OpenRouter NVIDIA failover exhausted (${keyPool.length} key(s), ${modelCandidates.length} model(s) attempted):\n` + attemptErrors.join('\n');
+    console.error(combinedMsg);
+    if (!res.headersSent) {
+      res.status(500).json({ error: combinedMsg });
+    } else {
+      res.write(`data: ${JSON.stringify({ error: combinedMsg })}\n\n`);
+      res.write(`data: [DONE]\n\n`);
+      res.end();
+    }
+  }
+};
+
+// Fallback Gemini generate handler
+const handleGeminiGenerate = async (req, res) => {
   const { messages, model, systemInstruction } = req.body;
   const client = getGeminiClient(req);
 
   if (!client) {
     return res.status(500).json({ 
-      error: "No Gemini API key found. Please verify your GEMINI_API_KEY secret." 
+      error: "No AI API key found. Please verify your API keys." 
     });
   }
 
@@ -211,26 +512,188 @@ const handleGenerate = async (req, res) => {
       return res.json({ text: response.text || '', model: mod });
     } catch (err) {
       lastErr = err;
-      console.warn(`Gemini generate attempt with ${mod} failed:`, err.message);
+      console.warn(`Gemini fallback generate attempt with ${mod} failed:`, err.message);
     }
   }
 
   res.status(500).json({ error: lastErr?.message || "Failed to generate response from Gemini models." });
 };
 
-app.post('/api/gemini/generate', handleGenerate);
-app.post('/api/groq/generate', handleGenerate);
+// OpenRouter non-streaming generate handler with sequential 3-key failover across NVIDIA models
+const handleOpenRouterGenerate = async (req, res) => {
+  const { messages, model, systemInstruction, hasImages } = req.body;
+  const keyPool = getOpenRouterKeyPool(req);
+
+  if (keyPool.length === 0) {
+    const geminiClient = getGeminiClient(req);
+    if (geminiClient) {
+      return handleGeminiGenerate(req, res);
+    }
+    return res.status(500).json({ 
+      error: "No OpenRouter API key found. Please configure OPENROUTER_API_KEY_1, OPENROUTER_API_KEY_2, or OPENROUTER_API_KEY_3." 
+    });
+  }
+
+  const modelCandidates = getOpenRouterModelCandidates(model, { hasImages: Boolean(hasImages) });
+  const formattedMessages = formatOpenRouterMessages(messages, systemInstruction);
+
+  const attemptErrors = [];
+  const invalidKeyIndices = new Set();
+
+  for (const selectedModel of modelCandidates) {
+    for (let idx = 0; idx < keyPool.length; idx++) {
+      if (invalidKeyIndices.has(idx)) continue;
+      const currentKey = keyPool[idx];
+      const keyLabel = `Key ${idx + 1}`;
+      console.log(`[OpenRouter Generate] Attempting ${selectedModel} with ${keyLabel}...`);
+
+      try {
+        const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${currentKey}`,
+            "HTTP-Referer": "https://gearstudio.space",
+            "X-Title": "Gear Studio",
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: selectedModel,
+            messages: formattedMessages,
+            stream: false,
+            temperature: 0.7
+          })
+        });
+
+        if (!response.ok) {
+          const errorText = await response.text().catch(() => '');
+          console.warn(`[OpenRouter Generate] ${keyLabel} (${selectedModel}) failed (HTTP ${response.status}):`, errorText.slice(0, 150));
+          attemptErrors.push(`${keyLabel} [${selectedModel}] (HTTP ${response.status}): ${errorText.slice(0, 100)}`);
+          if (response.status === 401 || response.status === 403) {
+            invalidKeyIndices.add(idx);
+          }
+          continue;
+        }
+
+        const data = await response.json();
+        if (data.error) {
+          attemptErrors.push(`${keyLabel} [${selectedModel}]: ${data.error.message || JSON.stringify(data.error)}`);
+          continue;
+        }
+        const text = data.choices?.[0]?.message?.content || '';
+        if (!text) {
+          attemptErrors.push(`${keyLabel} [${selectedModel}]: Empty response content`);
+          continue;
+        }
+        return res.json({ text, model: selectedModel, keyUsed: keyLabel });
+      } catch (err) {
+        console.warn(`[OpenRouter Generate] ${keyLabel} (${selectedModel}) error:`, err.message);
+        attemptErrors.push(`${keyLabel} [${selectedModel}]: ${err.message}`);
+      }
+    }
+  }
+
+  // Fallback to Gemini if OpenRouter keys failed
+  const geminiClient = getGeminiClient(req);
+  if (geminiClient) {
+    console.warn('[OpenRouter] All OpenRouter keys/models exhausted. Falling back to Gemini generate...');
+    return handleGeminiGenerate(req, res);
+  }
+
+  const combinedMsg = `OpenRouter NVIDIA generate failover exhausted (${keyPool.length} key(s), ${modelCandidates.length} model(s) attempted):\n` + attemptErrors.join('\n');
+  res.status(500).json({ error: combinedMsg });
+};
+
+// Route mounting: OpenRouter primary with universal aliases
+app.post('/api/openrouter/stream', handleOpenRouterStream);
+app.post('/api/openrouter/generate', handleOpenRouterGenerate);
+app.post('/api/gemini/stream', handleOpenRouterStream);
+app.post('/api/groq/stream', handleOpenRouterStream);
+app.post('/api/gemini/generate', handleOpenRouterGenerate);
+app.post('/api/groq/generate', handleOpenRouterGenerate);
 
 // POST /api/secrets/test - Test secret/key connectivity
 app.post('/api/secrets/test', async (req, res) => {
-  const { type, key, secret } = req.body;
+  const { type, key, secret, anonKey } = req.body;
   
   if (!key) {
     return res.status(400).json({ success: false, error: "Key value is required for testing." });
   }
 
   try {
-    if (type === 'gemini' || type === 'engine' || type === 'groq' || type === 'ai') {
+    // OpenRouter Key Test against NVIDIA models
+    if (type === 'openrouter' || type === 'ai') {
+      const testModels = getOpenRouterModelCandidates('iconic');
+      let lastError = "OpenRouter connection test failed";
+
+      for (const testModel of testModels) {
+        try {
+          const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${key.trim()}`,
+              "HTTP-Referer": "https://gearstudio.space",
+              "X-Title": "Gear Studio",
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+              model: testModel,
+              messages: [{ role: "user", content: "Say ready" }],
+              max_tokens: 16
+            })
+          });
+
+          if (response.ok) {
+            return res.json({
+              success: true,
+              message: `OpenRouter key verified with NVIDIA model (${testModel})!`,
+              model: testModel
+            });
+          }
+
+          const errData = await response.json().catch(() => ({}));
+          lastError = errData?.error?.message || `OpenRouter returned HTTP ${response.status}`;
+          if (response.status === 401 || response.status === 403) {
+            break;
+          }
+        } catch (err) {
+          lastError = err.message || lastError;
+        }
+      }
+
+      return res.status(400).json({ success: false, error: lastError });
+    }
+
+    // Supabase Connection Test
+    if (type === 'supabase') {
+      try {
+        const targetUrl = (secret || key || '').trim().replace(/\/$/, "");
+        const effectiveUrl = targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`;
+        const effectiveKey = (anonKey || (secret ? key : '') || '').trim();
+
+        if (!effectiveKey) {
+          return res.status(400).json({ success: false, error: "Supabase Anon Key is required to test connection." });
+        }
+
+        const response = await fetch(`${effectiveUrl}/rest/v1/`, {
+          headers: {
+            "apikey": effectiveKey,
+            "Authorization": `Bearer ${effectiveKey}`
+          }
+        });
+
+        if (response.ok || response.status === 200 || response.status === 404) {
+          return res.json({ success: true, message: "Supabase project reachable and credentials verified!" });
+        } else if (response.status === 401) {
+          return res.status(400).json({ success: false, error: "Supabase URL reachable, but Anon Key was rejected (Unauthorized)." });
+        } else {
+          return res.status(400).json({ success: false, error: `Supabase responded with HTTP ${response.status}` });
+        }
+      } catch (err) {
+        return res.status(400).json({ success: false, error: err.message || "Supabase connection test failed" });
+      }
+    }
+
+    if (type === 'gemini' || type === 'engine' || type === 'groq') {
       try {
         const testClient = new GoogleGenAI({ apiKey: key });
         const response = await testClient.models.generateContent({
@@ -281,12 +744,35 @@ app.post('/api/secrets/test', async (req, res) => {
 });
 
 // API Routes
+app.get('/api/config/public', (req, res) => {
+  const openrouterPool = getOpenRouterKeyPool(req);
+  const sbUrl = getSupabaseUrl();
+  const sbKey = getSupabaseKey();
+  const activeNvidiaModel = getOpenRouterModel('ionic');
+  res.json({
+    supabaseUrl: sbUrl,
+    supabaseAnonKey: sbKey,
+    hasSupabase: !!(sbUrl && sbKey),
+    openRouterKeyCount: openrouterPool.length,
+    hasOpenRouter: openrouterPool.length > 0,
+    activeModel: activeNvidiaModel,
+    nvidiaModels: getOpenRouterModelCandidates('ionic'),
+    hasGemini: !!getGeminiApiKey()
+  });
+});
+
 app.get('/api/health', (req, res) => {
+  const openrouterPool = getOpenRouterKeyPool(req);
+  const sbUrl = getSupabaseUrl();
+  const nvidiaModels = getOpenRouterModelCandidates('ionic');
   res.json({ 
     status: 'ok', 
-    supabase: !!SUPABASE_URL,
-    hasEngineKey: !!GEMINI_API_KEY,
-    engine: 'gemini',
+    supabase: !!sbUrl,
+    hasEngineKey: openrouterPool.length > 0 || !!getGeminiApiKey(),
+    engine: openrouterPool.length > 0 ? 'openrouter-nvidia' : 'gemini',
+    activeModel: nvidiaModels[0],
+    nvidiaModels,
+    openrouterKeyCount: openrouterPool.length,
     hasSpaceshipKey: !!SPACESHIP_API_KEY
   });
 });
@@ -374,52 +860,42 @@ app.post('/api/deploy', async (req, res) => {
 });
 
 // Vite middleware for development
+let vite = null;
 if (process.env.NODE_ENV !== "production") {
   const { createServer: createViteServer } = await import('vite');
-  const vite = await createViteServer({
+  vite = await createViteServer({
     server: { middlewareMode: true },
     appType: "spa",
   });
   app.use(vite.middlewares);
 } else {
   // Serve static files from the Vite build directory
-  const distPath = path.join(__dirname, 'dist');
   app.use(express.static(distPath));
-  
-  // Fallback to index.html for SPA routing
-  app.get('*', (req, res, next) => {
-    // Skip if it's a space slug
-    const pathName = req.path;
-    const slug = pathName.split('/')[1];
-    const reserved = ['api', 'chat', 'editor', 'dashboard', 'integrations', 'auth', 'domains', 'view', 'static', 'assets', 'favicon', 'manifest', 'logo', 'robots.txt', 'ask'];
-    if (!reserved.includes(slug) && !pathName.includes('.') && SUPABASE_URL) {
-      return next();
-    }
-    res.sendFile(path.join(distPath, 'index.html'));
-  });
 }
 
-// Dynamic Space Serving (The "Folder" approach)
+// Dynamic Space Serving (The "Folder" approach) & SPA Routing Fallback
 app.get('*', async (req, res, next) => {
   const host = req.headers.host || '';
   const pathName = req.path;
   const slug = pathName.split('/')[1];
   const reserved = ['api', 'chat', 'editor', 'dashboard', 'integrations', 'auth', 'domains', 'view', 'static', 'assets', 'favicon', 'manifest', 'logo', 'robots.txt', 'ask'];
 
-  if (!reserved.includes(slug) && !pathName.includes('.') && SUPABASE_URL) {
+  const sbUrl = getSupabaseUrl();
+  const sbKey = getSupabaseKey();
+  if (!reserved.includes(slug) && !pathName.includes('.') && sbUrl) {
     try {
       const isMainDomain = host.includes('gearstudio.space') || host.includes('onrender.com') || host.includes('localhost');
       let filter = isMainDomain ? `vercel_project_name=eq.${slug}` : `custom_domain=eq.${host}`;
       
-      const spaceRes = await fetch(`${SUPABASE_URL}/rest/v1/spaces?${filter}&select=*`, {
-        headers: { "apikey": SUPABASE_KEY, "Authorization": `Bearer ${SUPABASE_KEY}` }
+      const spaceRes = await fetch(`${sbUrl}/rest/v1/spaces?${filter}&select=*`, {
+        headers: { "apikey": sbKey, "Authorization": `Bearer ${sbKey}` }
       });
       const spaces = await spaceRes.json();
-      const space = spaces[0];
+      const space = spaces && spaces[0];
 
       if (space) {
-        const filesRes = await fetch(`${SUPABASE_URL}/rest/v1/space_files?space_id=eq.${space.id}&select=file_name,content`, {
-          headers: { "apikey": SUPABASE_KEY, "Authorization": `Bearer ${SUPABASE_KEY}` }
+        const filesRes = await fetch(`${sbUrl}/rest/v1/space_files?space_id=eq.${space.id}&select=file_name,content`, {
+          headers: { "apikey": sbKey, "Authorization": `Bearer ${sbKey}` }
         });
         const filesData = await filesRes.json();
         
@@ -433,6 +909,17 @@ app.get('*', async (req, res, next) => {
   }
 
   // Fallback to index.html for SPA routing
+  if (process.env.NODE_ENV !== "production" && vite) {
+    try {
+      let template = fs.readFileSync(path.resolve(__dirname, 'index.html'), 'utf-8');
+      template = await vite.transformIndexHtml(req.originalUrl, template);
+      res.setHeader('Content-Type', 'text/html');
+      return res.status(200).send(template);
+    } catch (e) {
+      return next(e);
+    }
+  }
+
   res.sendFile(path.join(distPath, 'index.html'));
 });
 

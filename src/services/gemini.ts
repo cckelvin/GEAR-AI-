@@ -1,5 +1,56 @@
 import { AIModel, FileData } from "../types";
 
+const NVIDIA_OPENROUTER_MODELS = {
+  ultra: 'nvidia/nemotron-3-ultra-550b-a55b:free',
+  vision: 'nvidia/nemotron-3.5-super-vl:free',
+  lightning: 'nvidia/nemotron-3.5-lightning:free',
+};
+
+function getNvidiaModelCandidates(activeModel: AIModel, hasImages: boolean): string[] {
+  if (hasImages) {
+    return [NVIDIA_OPENROUTER_MODELS.vision, NVIDIA_OPENROUTER_MODELS.ultra, NVIDIA_OPENROUTER_MODELS.lightning];
+  }
+  if (activeModel === 'ionic') {
+    return [NVIDIA_OPENROUTER_MODELS.ultra, NVIDIA_OPENROUTER_MODELS.vision, NVIDIA_OPENROUTER_MODELS.lightning];
+  }
+  return [NVIDIA_OPENROUTER_MODELS.lightning, NVIDIA_OPENROUTER_MODELS.ultra, NVIDIA_OPENROUTER_MODELS.vision];
+}
+
+export function getEffectiveOpenRouterKeys(): string[] {
+  const keys: string[] = [];
+
+  // Read user-configured 3-key pool from localStorage & active space env.
+  // Server-side env keys (OPENROUTER_API_KEY_1/2/3) are resolved directly by server.js.
+  if (typeof window !== 'undefined') {
+    const k1 = localStorage.getItem('gear_openrouter_key_1') || localStorage.getItem('gear_openrouter_key');
+    const k2 = localStorage.getItem('gear_openrouter_key_2');
+    const k3 = localStorage.getItem('gear_openrouter_key_3');
+    if (k1 && k1.trim()) keys.push(k1.trim());
+    if (k2 && k2.trim()) keys.push(k2.trim());
+    if (k3 && k3.trim()) keys.push(k3.trim());
+
+    const currentSpaceId = localStorage.getItem('gear_current_space_id');
+    if (currentSpaceId) {
+      try {
+        const storedEnv = localStorage.getItem(`gear_env_${currentSpaceId}`);
+        if (storedEnv) {
+          const parsed = JSON.parse(storedEnv);
+          if (Array.isArray(parsed)) {
+            const found1 = parsed.find((v: any) => v && ['OPENROUTER_API_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY'].includes(v.name?.toUpperCase()));
+            const found2 = parsed.find((v: any) => v && v.name?.toUpperCase() === 'OPENROUTER_API_KEY_2');
+            const found3 = parsed.find((v: any) => v && v.name?.toUpperCase() === 'OPENROUTER_API_KEY_3');
+            if (found1?.value?.trim() && !keys.includes(found1.value.trim())) keys.unshift(found1.value.trim());
+            if (found2?.value?.trim() && !keys.includes(found2.value.trim())) keys.push(found2.value.trim());
+            if (found3?.value?.trim() && !keys.includes(found3.value.trim())) keys.push(found3.value.trim());
+          }
+        }
+      } catch (e) {}
+    }
+  }
+
+  return Array.from(new Set(keys.filter(k => k && k !== 'undefined' && k !== 'null' && k.length > 5))).slice(0, 3);
+}
+
 export function getEffectiveGeminiApiKeys(): string[] {
   const keys: string[] = [];
 
@@ -244,6 +295,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
   const systemInstruction = getSystemInstruction(settings);
   const geminiKeys = getEffectiveGeminiApiKeys();
   const effectiveGeminiKey = geminiKeys[0] || '';
+  const openRouterKeys = getEffectiveOpenRouterKeys();
 
   const messagesPayload: { role: string; content: string }[] = [];
   history.forEach(h => {
@@ -255,64 +307,152 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
   });
   messagesPayload.push({ role: 'user', content: contextPrompt });
 
-  // 1. Try server streaming endpoint with Gemini models
-  const endpoints = ['/api/gemini/stream', '/api/groq/stream'];
-  for (const endpoint of endpoints) {
-    try {
-      const serverRes = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(effectiveGeminiKey ? { 'x-gemini-key': effectiveGeminiKey } : {})
-        },
-        body: JSON.stringify({
-          messages: messagesPayload,
-          systemInstruction,
-          model: targetModel
-        })
-      });
+  const hasImages = Boolean(images && images.length > 0);
+  const nvidiaModels = getNvidiaModelCandidates(targetModel, hasImages);
 
-      if (serverRes.ok) {
-        async function* serverStreamIterator() {
-          const reader = serverRes.body?.getReader();
-          if (!reader) return;
-          const decoder = new TextDecoder();
-          let buffer = '';
+  // 1. Try server streaming endpoint with OpenRouter 3-key NVIDIA pool
+  try {
+    const serverRes = await fetch('/api/openrouter/stream', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(openRouterKeys[0] ? { 'x-openrouter-key-1': openRouterKeys[0] } : {}),
+        ...(openRouterKeys[1] ? { 'x-openrouter-key-2': openRouterKeys[1] } : {}),
+        ...(openRouterKeys[2] ? { 'x-openrouter-key-3': openRouterKeys[2] } : {}),
+        ...(openRouterKeys[0] ? { 'x-openrouter-key': openRouterKeys[0] } : {}),
+        ...(effectiveGeminiKey ? { 'x-gemini-key': effectiveGeminiKey } : {})
+      },
+      body: JSON.stringify({
+        messages: messagesPayload,
+        systemInstruction,
+        model: targetModel,
+        hasImages,
+        openrouterKeys: openRouterKeys
+      })
+    });
 
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const lines = buffer.split('\n');
-            buffer = lines.pop() || '';
+    if (serverRes.ok) {
+      async function* serverStreamIterator() {
+        const reader = serverRes.body?.getReader();
+        if (!reader) return;
+        const decoder = new TextDecoder();
+        let buffer = '';
 
-            for (const line of lines) {
-              const trimmed = line.trim();
-              if (trimmed.startsWith('data: ')) {
-                const dataStr = trimmed.slice(6).trim();
-                if (dataStr === '[DONE]') return;
-                try {
-                  const parsed = JSON.parse(dataStr);
-                  if (parsed.text) {
-                    yield { text: parsed.text };
-                  }
-                } catch (e) {}
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (trimmed.startsWith('data: ')) {
+              const dataStr = trimmed.slice(6).trim();
+              if (dataStr === '[DONE]') return;
+              try {
+                const parsed = JSON.parse(dataStr);
+                if (parsed.error) {
+                  throw new Error(parsed.error);
+                }
+                if (parsed.text) {
+                  yield { text: parsed.text };
+                }
+              } catch (e: any) {
+                if (e?.message && !(e instanceof SyntaxError)) {
+                  throw e;
+                }
               }
             }
           }
         }
-        return serverStreamIterator();
       }
-    } catch (e: any) {
-      console.warn(`Server streaming via ${endpoint} failed:`, e?.message || e);
+      return serverStreamIterator();
+    }
+  } catch (e: any) {
+    console.warn('Server streaming via /api/openrouter/stream failed:', e?.message || e);
+  }
+
+  // 2. Direct client fallback with OpenRouter 3-Key Failover (Key 1 -> Key 2 -> Key 3) across NVIDIA models
+  if (openRouterKeys.length > 0) {
+    const formattedOpenRouterMessages = [
+      ...(systemInstruction ? [{ role: 'system', content: systemInstruction }] : []),
+      ...messagesPayload.map(m => ({
+        role: m.role === 'model' ? 'assistant' : 'user',
+        content: m.content
+      }))
+    ];
+    const invalidKeyIndices = new Set<number>();
+
+    for (const nvidiaModel of nvidiaModels) {
+      for (let i = 0; i < openRouterKeys.length; i++) {
+        if (invalidKeyIndices.has(i)) continue;
+        const activeKey = openRouterKeys[i];
+        try {
+          const directRes = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${activeKey}`,
+              'HTTP-Referer': 'https://gearstudio.space',
+              'X-Title': 'Gear Studio',
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              model: nvidiaModel,
+              messages: formattedOpenRouterMessages,
+              stream: true,
+              temperature: 0.7
+            })
+          });
+
+          if (directRes.ok && directRes.body) {
+            async function* directOpenRouterStreamIterator() {
+              const reader = directRes.body!.getReader();
+              const decoder = new TextDecoder();
+              let buffer = '';
+
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop() || '';
+
+                for (const line of lines) {
+                  const trimmed = line.trim();
+                  if (trimmed.startsWith('data: ')) {
+                    const dataStr = trimmed.slice(6).trim();
+                    if (dataStr === '[DONE]') return;
+                    try {
+                      const parsed = JSON.parse(dataStr);
+                      const chunk = parsed.choices?.[0]?.delta?.content || '';
+                      if (chunk) {
+                        yield { text: chunk };
+                      }
+                    } catch (e) {}
+                  }
+                }
+              }
+            }
+            return directOpenRouterStreamIterator();
+          } else {
+            if (directRes.status === 401 || directRes.status === 403) {
+              invalidKeyIndices.add(i);
+            }
+            console.warn(`Direct OpenRouter streaming Key ${i + 1} (${nvidiaModel}) returned HTTP ${directRes.status}. Failing over...`);
+          }
+        } catch (err: any) {
+          console.warn(`Direct OpenRouter streaming Key ${i + 1} (${nvidiaModel}) failed:`, err?.message || err);
+        }
+      }
     }
   }
 
-  // 2. Direct client fallback with effectiveGeminiKey
+  // 3. Direct client fallback with effectiveGeminiKey if OpenRouter keys not available
   if (effectiveGeminiKey) {
     const directModels = activeModel === 'ionic'
-      ? ['gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash']
-      : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+      ? ['gemini-3.8-flash', 'gemini-3.1-pro-preview']
+      : ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 
     for (const mod of directModels) {
       try {
@@ -368,7 +508,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
     }
   }
 
-  throw new Error("Gemini Intelligence Engine is unavailable. Please check your Gemini API key in secrets.");
+  throw new Error("OpenRouter NVIDIA engine is unavailable. Please check your 3 OpenRouter API keys in environment or settings.");
 }
 
 export async function generateCodeResponse(
@@ -435,6 +575,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
   const systemInstruction = getSystemInstruction(settings);
   const geminiKeys = getEffectiveGeminiApiKeys();
   const effectiveGeminiKey = geminiKeys[0] || '';
+  const openRouterKeys = getEffectiveOpenRouterKeys();
 
   const messagesPayload: { role: string; content: string }[] = [];
   history.forEach(h => {
@@ -446,37 +587,92 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
   });
   messagesPayload.push({ role: 'user', content: contextPrompt });
 
-  // 1. Try server generate endpoint with Gemini models
-  const endpoints = ['/api/gemini/generate', '/api/groq/generate'];
-  for (const endpoint of endpoints) {
-    try {
-      const serverRes = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(effectiveGeminiKey ? { 'x-gemini-key': effectiveGeminiKey } : {})
-        },
-        body: JSON.stringify({
-          messages: messagesPayload,
-          systemInstruction,
-          model: targetModel
-        })
-      });
+  const hasImages = Boolean(images && images.length > 0);
+  const nvidiaModels = getNvidiaModelCandidates(targetModel, hasImages);
 
-      if (serverRes.ok) {
-        const data = await serverRes.json();
-        return data.text || '';
+  // 1. Try server generate endpoint with OpenRouter 3-key NVIDIA pool
+  try {
+    const serverRes = await fetch('/api/openrouter/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(openRouterKeys[0] ? { 'x-openrouter-key-1': openRouterKeys[0] } : {}),
+        ...(openRouterKeys[1] ? { 'x-openrouter-key-2': openRouterKeys[1] } : {}),
+        ...(openRouterKeys[2] ? { 'x-openrouter-key-3': openRouterKeys[2] } : {}),
+        ...(openRouterKeys[0] ? { 'x-openrouter-key': openRouterKeys[0] } : {}),
+        ...(effectiveGeminiKey ? { 'x-gemini-key': effectiveGeminiKey } : {})
+      },
+      body: JSON.stringify({
+        messages: messagesPayload,
+        systemInstruction,
+        model: targetModel,
+        hasImages,
+        openrouterKeys: openRouterKeys
+      })
+    });
+
+    if (serverRes.ok) {
+      const data = await serverRes.json();
+      return data.text || '';
+    }
+  } catch (e) {
+    console.warn('Server generate via /api/openrouter/generate failed:', e);
+  }
+
+  // 2. Direct client fallback with OpenRouter 3-Key Failover (Key 1 -> Key 2 -> Key 3) across NVIDIA models
+  if (openRouterKeys.length > 0) {
+    const formattedOpenRouterMessages = [
+      ...(systemInstruction ? [{ role: 'system', content: systemInstruction }] : []),
+      ...messagesPayload.map(m => ({
+        role: m.role === 'model' ? 'assistant' : 'user',
+        content: m.content
+      }))
+    ];
+    const invalidKeyIndices = new Set<number>();
+
+    for (const nvidiaModel of nvidiaModels) {
+      for (let i = 0; i < openRouterKeys.length; i++) {
+        if (invalidKeyIndices.has(i)) continue;
+        const activeKey = openRouterKeys[i];
+        try {
+          const directRes = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${activeKey}`,
+              'HTTP-Referer': 'https://gearstudio.space',
+              'X-Title': 'Gear Studio',
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              model: nvidiaModel,
+              messages: formattedOpenRouterMessages,
+              stream: false,
+              temperature: 0.7
+            })
+          });
+
+          if (directRes.ok) {
+            const directData = await directRes.json();
+            const text = directData.choices?.[0]?.message?.content || '';
+            if (text) return text;
+          } else {
+            if (directRes.status === 401 || directRes.status === 403) {
+              invalidKeyIndices.add(i);
+            }
+            console.warn(`Direct OpenRouter generate Key ${i + 1} (${nvidiaModel}) returned HTTP ${directRes.status}. Failing over...`);
+          }
+        } catch (directErr: any) {
+          console.warn(`Direct OpenRouter generate Key ${i + 1} (${nvidiaModel}) failed:`, directErr?.message || directErr);
+        }
       }
-    } catch (e) {
-      console.warn(`Server generate via ${endpoint} failed:`, e);
     }
   }
 
-  // 2. Direct client fallback with effectiveGeminiKey
+  // 3. Direct client fallback with effectiveGeminiKey
   if (effectiveGeminiKey) {
     const directModels = activeModel === 'ionic'
-      ? ['gemini-3-flash-preview', 'gemini-3.8-flash', 'gemini-3.5-flash']
-      : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+      ? ['gemini-3.8-flash', 'gemini-3.1-pro-preview']
+      : ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 
     for (const mod of directModels) {
       try {
@@ -504,5 +700,5 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
     }
   }
 
-  throw new Error("Unable to reach the Gemini Intelligence Engine. Please verify your Gemini API key in secrets.");
+  throw new Error("Unable to reach the OpenRouter NVIDIA engine. Please verify your 3 OpenRouter API keys in environment or settings.");
 }

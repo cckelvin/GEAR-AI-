@@ -7,6 +7,7 @@ import {
   ArrowLeft, 
   Library,
   CheckCircle2,
+  Server,
   Cpu as BuiltInIcon,
   Puzzle as PluginIcon
 } from 'lucide-react';
@@ -38,6 +39,15 @@ export default function IntegrationsPage({
   onOpenGitHubModal,
 }: IntegrationsPageProps) {
   const [formValues, setFormValues] = useState<Record<string, Record<string, string>>>({
+    openrouter: {
+      'OpenRouter Key 1 (Primary)': localStorage.getItem('gear_openrouter_key_1') || localStorage.getItem('gear_openrouter_key') || '',
+      'OpenRouter Key 2 (Failover 1)': localStorage.getItem('gear_openrouter_key_2') || '',
+      'OpenRouter Key 3 (Failover 2)': localStorage.getItem('gear_openrouter_key_3') || ''
+    },
+    supabase: {
+      'Supabase Project URL': localStorage.getItem('gear_supabase_url') || '',
+      'Supabase Anon Key': localStorage.getItem('gear_supabase_key') || ''
+    },
     render: {
       'Render API Key': localStorage.getItem('gear_render_key') || '',
       'Service ID': localStorage.getItem('gear_render_service_id') || ''
@@ -49,7 +59,12 @@ export default function IntegrationsPage({
     const connected = new Set(connectedIntegrations);
     connected.add('lucide');
     connected.add('tailwind');
-    connected.add('gemini');
+    if (localStorage.getItem('gear_openrouter_key_1') || localStorage.getItem('gear_openrouter_key')) {
+      connected.add('openrouter');
+    }
+    if (localStorage.getItem('gear_supabase_url') && localStorage.getItem('gear_supabase_key')) {
+      connected.add('supabase');
+    }
     if (localStorage.getItem('gear_render_key')) {
       connected.add('render');
     }
@@ -62,10 +77,25 @@ export default function IntegrationsPage({
   const integrations = {
     builtin: [
       { 
-        id: 'gemini', 
-        name: 'Intelligence Engines', 
-        desc: 'Pre-configured system models powering Ionic and Iconic models directly from server environment.', 
-        icon: <Zap className="w-5 h-5 text-white" />
+        id: 'openrouter', 
+        name: 'OpenRouter 3-Key Failover (NVIDIA)', 
+        desc: 'Runs NVIDIA Nemotron models with sequential 3-key auto failover for uninterrupted code generation.', 
+        icon: <Zap className="w-5 h-5 text-blue-400" />,
+        fields: [
+          { label: 'OpenRouter Key 1 (Primary)', key: 'OpenRouter Key 1 (Primary)', placeholder: 'sk-or-v1-...' },
+          { label: 'OpenRouter Key 2 (Failover 1)', key: 'OpenRouter Key 2 (Failover 1)', placeholder: 'sk-or-v1-...' },
+          { label: 'OpenRouter Key 3 (Failover 2)', key: 'OpenRouter Key 3 (Failover 2)', placeholder: 'sk-or-v1-...' }
+        ]
+      },
+      { 
+        id: 'supabase', 
+        name: 'Supabase Cloud Database', 
+        desc: 'Connect your Supabase project for persistent workspaces, database storage, and user authentication.', 
+        icon: <Server className="w-5 h-5 text-emerald-400" />,
+        fields: [
+          { label: 'Supabase Project URL', key: 'Supabase Project URL', placeholder: 'https://xyzcompany.supabase.co' },
+          { label: 'Supabase Anon Key', key: 'Supabase Anon Key', placeholder: 'eyJhbGciOi...' }
+        ]
       },
       { 
         id: 'render', 
@@ -106,6 +136,32 @@ export default function IntegrationsPage({
 
   const handleSaveIntegration = (id: string) => {
     const values = formValues[id] || {};
+    if (id === 'openrouter') {
+      const k1 = values['OpenRouter Key 1 (Primary)']?.trim();
+      const k2 = values['OpenRouter Key 2 (Failover 1)']?.trim();
+      const k3 = values['OpenRouter Key 3 (Failover 2)']?.trim();
+      if (k1) {
+        localStorage.setItem('gear_openrouter_key_1', k1);
+        localStorage.setItem('gear_openrouter_key', k1);
+      } else {
+        localStorage.removeItem('gear_openrouter_key_1');
+        localStorage.removeItem('gear_openrouter_key');
+      }
+      if (k2) localStorage.setItem('gear_openrouter_key_2', k2);
+      else localStorage.removeItem('gear_openrouter_key_2');
+      if (k3) localStorage.setItem('gear_openrouter_key_3', k3);
+      else localStorage.removeItem('gear_openrouter_key_3');
+    }
+
+    if (id === 'supabase') {
+      const url = values['Supabase Project URL']?.trim();
+      const anonKey = values['Supabase Anon Key']?.trim();
+      if (url) localStorage.setItem('gear_supabase_url', url);
+      else localStorage.removeItem('gear_supabase_url');
+      if (anonKey) localStorage.setItem('gear_supabase_key', anonKey);
+      else localStorage.removeItem('gear_supabase_key');
+    }
+
     if (id === 'render') {
       const renderKey = values['Render API Key']?.trim();
       if (renderKey) {
@@ -127,6 +183,16 @@ export default function IntegrationsPage({
     if (connectedIntegrations.includes(id)) {
       setConnectedIntegrations(prev => prev.filter(i => i !== id));
       if (id === 'render') localStorage.removeItem('gear_render_key');
+      if (id === 'openrouter') {
+        localStorage.removeItem('gear_openrouter_key_1');
+        localStorage.removeItem('gear_openrouter_key_2');
+        localStorage.removeItem('gear_openrouter_key_3');
+        localStorage.removeItem('gear_openrouter_key');
+      }
+      if (id === 'supabase') {
+        localStorage.removeItem('gear_supabase_url');
+        localStorage.removeItem('gear_supabase_key');
+      }
     } else {
       setConnectedIntegrations(prev => [...prev, id]);
     }

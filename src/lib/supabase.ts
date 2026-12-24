@@ -1,34 +1,84 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-const getEnvOrStored = (key: string, storedKey: string): string => {
-  const envVal = (import.meta.env[key] as string) || (typeof process !== 'undefined' ? (process.env[key] as string) : '') || '';
-  if (envVal && !envVal.includes('placeholder')) {
-    return envVal;
-  }
+export const getEffectiveSupabaseUrl = (): string => {
   if (typeof window !== 'undefined' && window.localStorage) {
-    const stored = window.localStorage.getItem(storedKey);
-    if (stored && !stored.includes('placeholder')) {
-      return stored;
+    const stored = window.localStorage.getItem('gear_supabase_url');
+    if (stored && stored.trim() && !stored.includes('placeholder')) {
+      return stored.trim();
+    }
+    // Also check current space env if available
+    const spaceId = window.localStorage.getItem('gear_current_space_id');
+    if (spaceId) {
+      try {
+        const spaceEnv = window.localStorage.getItem(`gear_env_${spaceId}`);
+        if (spaceEnv) {
+          const parsed = JSON.parse(spaceEnv);
+          const found = parsed.find((v: any) => v && ['SUPABASE_URL', 'VITE_SUPABASE_URL'].includes(v.name?.toUpperCase()));
+          if (found?.value?.trim()) return found.value.trim();
+        }
+      } catch (e) {}
     }
   }
+
+  const metaEnv = (import.meta.env.VITE_SUPABASE_URL as string) || (import.meta.env.SUPABASE_URL as string) || '';
+  if (metaEnv && !metaEnv.includes('placeholder')) return metaEnv.trim();
+
+  if (typeof process !== 'undefined' && process.env) {
+    const procEnv = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '';
+    if (procEnv && !procEnv.includes('placeholder')) return procEnv.trim();
+  }
+
   return '';
 };
 
-const rawUrl = getEnvOrStored('VITE_SUPABASE_URL', 'gear_supabase_url');
-const rawKey = getEnvOrStored('VITE_SUPABASE_ANON_KEY', 'gear_supabase_key');
+export const getEffectiveSupabaseKey = (): string => {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    const stored = window.localStorage.getItem('gear_supabase_key');
+    if (stored && stored.trim() && !stored.includes('placeholder')) {
+      return stored.trim();
+    }
+    // Also check current space env if available
+    const spaceId = window.localStorage.getItem('gear_current_space_id');
+    if (spaceId) {
+      try {
+        const spaceEnv = window.localStorage.getItem(`gear_env_${spaceId}`);
+        if (spaceEnv) {
+          const parsed = JSON.parse(spaceEnv);
+          const found = parsed.find((v: any) => v && ['SUPABASE_KEY', 'SUPABASE_ANON_KEY', 'VITE_SUPABASE_ANON_KEY', 'VITE_SUPABASE_KEY'].includes(v.name?.toUpperCase()));
+          if (found?.value?.trim()) return found.value.trim();
+        }
+      } catch (e) {}
+    }
+  }
 
-export const isSupabaseConfigured = Boolean(
-  rawUrl &&
-  rawUrl.trim().length > 10 &&
-  !rawUrl.includes('placeholder-project') &&
-  (rawUrl.startsWith('https://') || rawUrl.startsWith('http://')) &&
-  rawKey &&
-  rawKey.trim().length > 10 &&
-  !rawKey.includes('placeholder-key')
-);
+  const metaEnv = (import.meta.env.VITE_SUPABASE_ANON_KEY as string) || (import.meta.env.SUPABASE_ANON_KEY as string) || (import.meta.env.SUPABASE_KEY as string) || (import.meta.env.VITE_SUPABASE_KEY as string) || '';
+  if (metaEnv && !metaEnv.includes('placeholder')) return metaEnv.trim();
 
-const supabaseUrl = isSupabaseConfigured ? rawUrl : 'https://local-space.gear.internal';
-const supabaseAnonKey = isSupabaseConfigured ? rawKey : 'local-anon-key';
+  if (typeof process !== 'undefined' && process.env) {
+    const procEnv = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_KEY || process.env.VITE_SUPABASE_KEY || '';
+    if (procEnv && !procEnv.includes('placeholder')) return procEnv.trim();
+  }
+
+  return '';
+};
+
+export const checkIsConfigured = (url: string, key: string): boolean => {
+  return Boolean(
+    url &&
+    url.trim().length > 10 &&
+    !url.includes('placeholder-project') &&
+    (url.startsWith('https://') || url.startsWith('http://')) &&
+    key &&
+    key.trim().length > 10 &&
+    !key.includes('placeholder-key')
+  );
+};
+
+export const getIsSupabaseConfigured = (): boolean => {
+  return checkIsConfigured(getEffectiveSupabaseUrl(), getEffectiveSupabaseKey());
+};
+
+export let isSupabaseConfigured = getIsSupabaseConfigured();
 
 // Safe storage wrapper: protects against corrupt, empty, or expired session tokens in storage
 const safeAuthStorage = {
@@ -38,7 +88,6 @@ const safeAuthStorage = {
       const raw = window.localStorage.getItem(key);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      // If there is no valid refresh_token or access_token, remove corrupt item
       if (!parsed || !parsed.access_token || !parsed.refresh_token) {
         window.localStorage.removeItem(key);
         return null;
@@ -83,8 +132,8 @@ if (typeof window !== 'undefined') {
 }
 
 // Safe fetch interceptor: ensures network errors or unconfigured calls never throw uncaught TypeError
-const safeFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-  if (!isSupabaseConfigured) {
+const createSafeFetch = (configured: boolean) => async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  if (!configured) {
     return new Response(JSON.stringify([]), {
       status: 200,
       headers: { 'Content-Type': 'application/json' }
@@ -98,7 +147,6 @@ const safeFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<
     return await fetch(input, init);
   } catch (err: any) {
     console.warn('Supabase network connection warning:', err?.message || err);
-    // Never return HTTP 200 for a failed auth request; returning 200 with an empty body causes GoTrue to throw AuthSessionMissingError
     if (isAuthRequest) {
       return new Response(JSON.stringify({ error: 'network_error', message: err?.message || 'Network fetch failed' }), {
         status: 503,
@@ -112,15 +160,72 @@ const safeFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<
   }
 };
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
-  auth: {
-    persistSession: isSupabaseConfigured,
-    autoRefreshToken: isSupabaseConfigured,
-    detectSessionInUrl: false,
-    storage: safeAuthStorage,
-  },
-  global: {
-    fetch: safeFetch
+const createClientInstance = (url: string, key: string): SupabaseClient => {
+  const configured = checkIsConfigured(url, key);
+  const targetUrl = configured ? url : 'https://local-space.gear.internal';
+  const targetKey = configured ? key : 'local-anon-key';
+
+  return createClient(targetUrl, targetKey, {
+    auth: {
+      persistSession: configured,
+      autoRefreshToken: configured,
+      detectSessionInUrl: false,
+      storage: safeAuthStorage,
+    },
+    global: {
+      fetch: createSafeFetch(configured)
+    }
+  });
+};
+
+let currentClient: SupabaseClient = createClientInstance(getEffectiveSupabaseUrl(), getEffectiveSupabaseKey());
+
+export const updateSupabaseCredentials = (newUrl?: string, newKey?: string) => {
+  if (typeof window !== 'undefined') {
+    if (newUrl !== undefined) {
+      if (newUrl.trim()) window.localStorage.setItem('gear_supabase_url', newUrl.trim());
+      else window.localStorage.removeItem('gear_supabase_url');
+    }
+    if (newKey !== undefined) {
+      if (newKey.trim()) window.localStorage.setItem('gear_supabase_key', newKey.trim());
+      else window.localStorage.removeItem('gear_supabase_key');
+    }
+  }
+
+  const url = getEffectiveSupabaseUrl();
+  const key = getEffectiveSupabaseKey();
+  isSupabaseConfigured = checkIsConfigured(url, key);
+  currentClient = createClientInstance(url, key);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('gear-supabase-configured-change', { detail: { isConfigured: isSupabaseConfigured } }));
+  }
+  return isSupabaseConfigured;
+};
+
+// Automatic client-server config synchronizer
+if (typeof window !== 'undefined') {
+  fetch('/api/config/public')
+    .then(res => res.json())
+    .then(data => {
+      if (data?.hasSupabase && data.supabaseUrl && data.supabaseAnonKey) {
+        const localUrl = localStorage.getItem('gear_supabase_url');
+        const localKey = localStorage.getItem('gear_supabase_key');
+        if (!localUrl || !localKey) {
+          updateSupabaseCredentials(data.supabaseUrl, data.supabaseAnonKey);
+        }
+      }
+    })
+    .catch(() => {});
+}
+
+// Dynamic transparent proxy to always delegate to active currentClient
+export const supabase: SupabaseClient = new Proxy({} as SupabaseClient, {
+  get(_target, prop) {
+    const val = (currentClient as any)[prop];
+    if (typeof val === 'function') {
+      return val.bind(currentClient);
+    }
+    return val;
   }
 });
 

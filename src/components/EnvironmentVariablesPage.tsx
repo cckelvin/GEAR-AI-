@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
-import { Plus, Trash2, Key, X, Eye, EyeOff, Shield, CheckCircle2, AlertCircle, RefreshCw, Zap, Copy, Check, Code } from 'lucide-react';
+import { Plus, Trash2, Key, X, Eye, EyeOff, Shield, CheckCircle2, AlertCircle, RefreshCw, Zap, Copy, Check, Code, Upload, Download, Layers, Globe } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Space } from '../types';
+import { updateSupabaseCredentials } from '../lib/supabase';
 
-interface EnvVar {
+export type EnvironmentScope = 'development' | 'preview' | 'production';
+
+export interface EnvVar {
   id: string;
   name: string;
   value: string;
+  target?: EnvironmentScope[];
 }
 
 interface EnvironmentVariablesPageProps {
@@ -17,9 +21,12 @@ interface EnvironmentVariablesPageProps {
 }
 
 const COMMON_PRESETS = [
-  { name: 'GEMINI_API_KEY', placeholder: 'AIzaSy...', type: 'ai' },
+  { name: 'OPENROUTER_API_KEY_1', placeholder: 'sk-or-v1-... (Primary Key)', type: 'openrouter' },
+  { name: 'OPENROUTER_API_KEY_2', placeholder: 'sk-or-v1-... (Secondary Failover)', type: 'openrouter' },
+  { name: 'OPENROUTER_API_KEY_3', placeholder: 'sk-or-v1-... (Tertiary Failover)', type: 'openrouter' },
   { name: 'SUPABASE_URL', placeholder: 'https://xyz.supabase.co', type: 'supabase' },
   { name: 'SUPABASE_KEY', placeholder: 'eyJhbGciOi...', type: 'supabase' },
+  { name: 'GEMINI_API_KEY', placeholder: 'AIzaSy...', type: 'ai' },
   { name: 'RENDER_API_KEY', placeholder: 'rnd_...', type: 'render' },
   { name: 'SPACESHIP_API_KEY', placeholder: 'spaceship_key', type: 'spaceship' },
   { name: 'SPACESHIP_API_SECRET', placeholder: 'spaceship_secret', type: 'spaceship' }
@@ -31,8 +38,12 @@ export default function EnvironmentVariablesPage({
   saveEnvVars,
   onClose,
 }: EnvironmentVariablesPageProps) {
+  const [activeEnvTab, setActiveEnvTab] = useState<'all' | EnvironmentScope>('all');
   const [newKey, setNewKey] = useState('');
   const [newValue, setNewValue] = useState('');
+  const [newTargets, setNewTargets] = useState<EnvironmentScope[]>(['development', 'preview', 'production']);
+  const [showBulkModal, setShowBulkModal] = useState(false);
+  const [bulkEnvText, setBulkEnvText] = useState('');
   const [visibleSecrets, setVisibleSecrets] = useState<Record<string, boolean>>({});
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [testingId, setTestingId] = useState<string | null>(null);
@@ -46,11 +57,108 @@ export default function EnvironmentVariablesPage({
     setTimeout(() => setCopiedSnippet(null), 2000);
   };
 
+  const handleToggleTarget = (envVarId: string, scope: EnvironmentScope) => {
+    const updated = envVars.map(v => {
+      if (v.id !== envVarId) return v;
+      const currentTargets: EnvironmentScope[] = v.target && v.target.length > 0 ? [...v.target] : ['development', 'preview', 'production'];
+      const nextTargets = currentTargets.includes(scope)
+        ? currentTargets.filter(t => t !== scope)
+        : [...currentTargets, scope];
+      return { ...v, target: nextTargets };
+    });
+    saveEnvVars(updated);
+    showToast(`Updated environment targets`);
+  };
+
+  const handleBulkImport = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bulkEnvText.trim()) return;
+
+    const lines = bulkEnvText.split('\n');
+    const newVars: Record<string, string> = {};
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const eqIdx = line.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = line.slice(0, eqIdx).trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+      let val = line.slice(eqIdx + 1).trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (key && val) {
+        newVars[key] = val;
+      }
+    }
+
+    const count = Object.keys(newVars).length;
+    if (count === 0) {
+      showToast('No valid KEY=VALUE pairs found.');
+      return;
+    }
+
+    let updated = [...envVars];
+    for (const [k, v] of Object.entries(newVars)) {
+      const existingIdx = updated.findIndex(item => item.name === k);
+      const targetScope: EnvironmentScope[] = activeEnvTab === 'all' ? ['development', 'preview', 'production'] : [activeEnvTab];
+      if (existingIdx >= 0) {
+        updated[existingIdx] = { ...updated[existingIdx], value: v, target: targetScope };
+      } else {
+        updated.push({
+          id: Math.random().toString(36).substring(2, 9),
+          name: k,
+          value: v,
+          target: targetScope
+        });
+      }
+
+      // Sync recognized keys
+      if (['OPENROUTER_API_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY'].includes(k)) {
+        localStorage.setItem('gear_openrouter_key_1', v);
+        localStorage.setItem('gear_openrouter_key', v);
+      } else if (k === 'OPENROUTER_API_KEY_2') {
+        localStorage.setItem('gear_openrouter_key_2', v);
+      } else if (k === 'OPENROUTER_API_KEY_3') {
+        localStorage.setItem('gear_openrouter_key_3', v);
+      } else if (k === 'SUPABASE_URL') {
+        localStorage.setItem('gear_supabase_url', v);
+        updateSupabaseCredentials(v, undefined);
+      } else if (['SUPABASE_KEY', 'SUPABASE_ANON_KEY'].includes(k)) {
+        localStorage.setItem('gear_supabase_key', v);
+        updateSupabaseCredentials(undefined, v);
+      }
+    }
+
+    saveEnvVars(updated);
+    setBulkEnvText('');
+    setShowBulkModal(false);
+    showToast(`Successfully imported ${count} environment variable(s)`);
+  };
+
+  const handleExportEnv = () => {
+    const filtered = envVars.filter(v => {
+      if (activeEnvTab === 'all') return true;
+      const targets = v.target && v.target.length > 0 ? v.target : ['development', 'preview', 'production'];
+      return targets.includes(activeEnvTab);
+    });
+
+    if (filtered.length === 0) {
+      showToast(`No variables in ${activeEnvTab} environment to export.`);
+      return;
+    }
+
+    const envContent = filtered.map(v => `${v.name}=${v.value}`).join('\n');
+    navigator.clipboard.writeText(envContent);
+    showToast(`Exported ${filtered.length} variable(s) to clipboard as .env`);
+  };
+
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newKey.trim() || !newValue.trim()) return;
 
     const formattedKey = newKey.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+    const selectedTargets: EnvironmentScope[] = newTargets.length > 0 ? newTargets : ['development', 'preview', 'production'];
     
     // If key already exists, update its value
     const existingIndex = envVars.findIndex(v => v.name === formattedKey);
@@ -58,13 +166,14 @@ export default function EnvironmentVariablesPage({
     
     if (existingIndex >= 0) {
       updated = [...envVars];
-      updated[existingIndex] = { ...updated[existingIndex], value: newValue.trim() };
+      updated[existingIndex] = { ...updated[existingIndex], value: newValue.trim(), target: selectedTargets };
       showToast(`Updated ${formattedKey} successfully`);
     } else {
       const newItem: EnvVar = {
         id: Math.random().toString(36).substring(2, 9),
         name: formattedKey,
-        value: newValue.trim()
+        value: newValue.trim(),
+        target: selectedTargets
       };
       updated = [...envVars, newItem];
       showToast(`Added ${formattedKey} successfully`);
@@ -72,8 +181,21 @@ export default function EnvironmentVariablesPage({
 
     saveEnvVars(updated);
 
-    // If it's a Gemini or AI API key, sync immediately to local storage
-    if (['GEMINI_API_KEY', 'API_KEY', 'GEAR_API', 'VITE_GEAR_API'].includes(formattedKey)) {
+    // If it's an OpenRouter, Gemini, or Supabase key, sync immediately to local storage
+    if (['OPENROUTER_API_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY'].includes(formattedKey)) {
+      localStorage.setItem('gear_openrouter_key_1', newValue.trim());
+      localStorage.setItem('gear_openrouter_key', newValue.trim());
+    } else if (formattedKey === 'OPENROUTER_API_KEY_2') {
+      localStorage.setItem('gear_openrouter_key_2', newValue.trim());
+    } else if (formattedKey === 'OPENROUTER_API_KEY_3') {
+      localStorage.setItem('gear_openrouter_key_3', newValue.trim());
+    } else if (formattedKey === 'SUPABASE_URL') {
+      localStorage.setItem('gear_supabase_url', newValue.trim());
+      updateSupabaseCredentials(newValue.trim(), undefined);
+    } else if (['SUPABASE_KEY', 'SUPABASE_ANON_KEY'].includes(formattedKey)) {
+      localStorage.setItem('gear_supabase_key', newValue.trim());
+      updateSupabaseCredentials(undefined, newValue.trim());
+    } else if (['GEMINI_API_KEY', 'API_KEY', 'GEAR_API', 'VITE_GEAR_API'].includes(formattedKey)) {
       localStorage.setItem('gear_gemini_key', newValue.trim());
       localStorage.setItem('gear_api_key', newValue.trim());
     } else if (['GROQ_API_KEY', 'GROQ_KEY', 'VITE_GROQ_API_KEY'].includes(formattedKey)) {
@@ -88,7 +210,20 @@ export default function EnvironmentVariablesPage({
     const updated = envVars.filter(v => v.id !== id);
     saveEnvVars(updated);
     
-    if (['GEMINI_API_KEY', 'API_KEY', 'GEAR_API'].includes(name)) {
+    if (['OPENROUTER_API_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY'].includes(name)) {
+      localStorage.removeItem('gear_openrouter_key_1');
+      localStorage.removeItem('gear_openrouter_key');
+    } else if (name === 'OPENROUTER_API_KEY_2') {
+      localStorage.removeItem('gear_openrouter_key_2');
+    } else if (name === 'OPENROUTER_API_KEY_3') {
+      localStorage.removeItem('gear_openrouter_key_3');
+    } else if (name === 'SUPABASE_URL') {
+      localStorage.removeItem('gear_supabase_url');
+      updateSupabaseCredentials('', undefined);
+    } else if (['SUPABASE_KEY', 'SUPABASE_ANON_KEY'].includes(name)) {
+      localStorage.removeItem('gear_supabase_key');
+      updateSupabaseCredentials(undefined, '');
+    } else if (['GEMINI_API_KEY', 'API_KEY', 'GEAR_API'].includes(name)) {
       localStorage.removeItem('gear_gemini_key');
       localStorage.removeItem('gear_api_key');
     } else if (['GROQ_API_KEY', 'GROQ_KEY', 'VITE_GROQ_API_KEY'].includes(name)) {
@@ -109,18 +244,30 @@ export default function EnvironmentVariablesPage({
     setTestingId(v.id);
     try {
       let testType = 'generic';
-      if (v.name.includes('GROQ')) {
+      let pairedSecret = undefined;
+      let pairedAnonKey = undefined;
+
+      if (v.name.includes('OPENROUTER')) {
+        testType = 'openrouter';
+      } else if (v.name.includes('SUPABASE')) {
+        testType = 'supabase';
+        if (v.name === 'SUPABASE_URL') {
+          pairedAnonKey = envVars.find(item => item.name === 'SUPABASE_KEY' || item.name === 'SUPABASE_ANON_KEY')?.value;
+        } else {
+          const foundUrl = envVars.find(item => item.name === 'SUPABASE_URL')?.value;
+          pairedSecret = foundUrl;
+          pairedAnonKey = v.value;
+        }
+      } else if (v.name.includes('GROQ')) {
         testType = 'groq';
       } else if (v.name.includes('GEMINI') || v.name.includes('AI_KEY') || v.name === 'API_KEY') {
         testType = 'gemini';
       } else if (v.name.includes('SPACESHIP')) {
         testType = 'spaceship';
+        pairedSecret = envVars.find(item => item.name === 'SPACESHIP_API_SECRET')?.value;
       } else if (v.name.includes('RENDER')) {
         testType = 'render';
       }
-
-      // Check if there's a paired secret for spaceship
-      const pairedSecret = envVars.find(item => item.name === 'SPACESHIP_API_SECRET')?.value;
 
       const res = await fetch('/api/secrets/test', {
         method: 'POST',
@@ -128,7 +275,8 @@ export default function EnvironmentVariablesPage({
         body: JSON.stringify({
           type: testType,
           key: v.value,
-          secret: pairedSecret
+          secret: pairedSecret,
+          anonKey: pairedAnonKey
         })
       });
 
