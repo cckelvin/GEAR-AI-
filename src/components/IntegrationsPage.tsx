@@ -1,18 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect } from 'react';
 import { 
-  Globe, 
-  Zap, 
   Layers, 
   Code, 
   ArrowLeft, 
   Library,
   CheckCircle2,
-  Server,
   Cpu as BuiltInIcon,
   Puzzle as PluginIcon
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { refreshPublicConfig } from '../lib/turso';
 
 interface IntegrationsPageProps {
   setCurrentPage: (page: any) => void;
@@ -35,74 +31,23 @@ export default function IntegrationsPage({
   setConnectedIntegrations,
   integrationsTab,
   setIntegrationsTab,
-  configuringIntegration,
   setConfiguringIntegration,
   onOpenGitHubModal,
 }: IntegrationsPageProps) {
-  const [formValues, setFormValues] = useState<Record<string, Record<string, string>>>({
-    openrouter: {
-      'OpenRouter Key 1 (Primary)': localStorage.getItem('gear_openrouter_key_1') || localStorage.getItem('gear_openrouter_key') || '',
-      'OpenRouter Key 2 (Failover 1)': localStorage.getItem('gear_openrouter_key_2') || '',
-      'OpenRouter Key 3 (Failover 2)': localStorage.getItem('gear_openrouter_key_3') || ''
-    },
-    render: {
-      'Render API Key': localStorage.getItem('gear_render_key') || '',
-      'Service ID': localStorage.getItem('gear_render_service_id') || ''
-    }
-  });
-
-  // Check connected state on mount
   useEffect(() => {
-    const connected = new Set(connectedIntegrations.filter(id => id !== 'supabase'));
+    const connected = new Set(
+      connectedIntegrations.filter(id => !['supabase', 'turso', 'openrouter', 'render'].includes(id))
+    );
     connected.add('lucide');
     connected.add('tailwind');
-    if (localStorage.getItem('gear_openrouter_key_1') || localStorage.getItem('gear_openrouter_key')) {
-      connected.add('openrouter');
-    }
-    if (localStorage.getItem('gear_render_key')) {
-      connected.add('render');
-    }
     if (localStorage.getItem('gear_github_token')) {
       connected.add('github');
     }
     setConnectedIntegrations(Array.from(connected));
-
-    refreshPublicConfig().then(cfg => {
-      if (cfg.hasTurso) {
-        setConnectedIntegrations(prev => prev.includes('turso') ? prev : [...prev, 'turso']);
-      }
-    }).catch(() => {});
   }, []);
 
   const integrations = {
     builtin: [
-      { 
-        id: 'openrouter', 
-        name: 'OpenRouter 3-Key Failover (NVIDIA)', 
-        desc: 'Runs NVIDIA Nemotron models with sequential 3-key auto failover for uninterrupted code generation.', 
-        icon: <Zap className="w-5 h-5 text-blue-400" />,
-        fields: [
-          { label: 'OpenRouter Key 1 (Primary)', key: 'OpenRouter Key 1 (Primary)', placeholder: 'sk-or-v1-...' },
-          { label: 'OpenRouter Key 2 (Failover 1)', key: 'OpenRouter Key 2 (Failover 1)', placeholder: 'sk-or-v1-...' },
-          { label: 'OpenRouter Key 3 (Failover 2)', key: 'OpenRouter Key 3 (Failover 2)', placeholder: 'sk-or-v1-...' }
-        ]
-      },
-      { 
-        id: 'turso', 
-        name: 'Turso Cloud Database (libSQL)', 
-        desc: 'Server-side database for users, spaces, codebase, messages, and deployments. Set TURSO_DATABASE_URL & TURSO_AUTH_TOKEN in Secrets.', 
-        icon: <Server className="w-5 h-5 text-emerald-400" />
-      },
-      { 
-        id: 'render', 
-        name: 'Render', 
-        desc: 'Deploy your spaces and full-stack containers directly to Render.', 
-        icon: <Globe className="w-5 h-5 text-white" />, 
-        fields: [
-          { label: 'Render API Key', key: 'Render API Key', placeholder: 'Enter rnd_... API token' },
-          { label: 'Service ID', key: 'Service ID', placeholder: 'Optional Service ID' }
-        ] 
-      },
       { id: 'lucide', name: 'Lucide Icons', desc: 'Access 1000+ vector icons out of the box.', icon: <PluginIcon className="w-5 h-5 text-white" /> },
       { id: 'tailwind', name: 'Tailwind CSS', desc: 'Utility-first CSS framework for rapid UI styling.', icon: <Layers className="w-5 h-5 text-white" /> }
     ],
@@ -110,7 +55,7 @@ export default function IntegrationsPage({
       { 
         id: 'github', 
         name: 'GitHub Repository Sync', 
-        desc: 'Push workspace code directly to GitHub and push continuous updates like Google AI Studio.', 
+        desc: 'Push workspace code directly to GitHub and sync updates.', 
         icon: <Code className="w-5 h-5 text-white" />, 
         isGitHubSpecial: true
       }
@@ -122,60 +67,8 @@ export default function IntegrationsPage({
       onOpenGitHubModal();
       return;
     }
-    const item = [...integrations.builtin, ...integrations.plugins].find(i => i.id === id);
-    if (item && 'fields' in item && item.fields) {
-      setConfiguringIntegration(id);
-    } else {
-      toggleIntegration(id);
-    }
-  };
-
-  const handleSaveIntegration = (id: string) => {
-    const values = formValues[id] || {};
-    if (id === 'openrouter') {
-      const k1 = values['OpenRouter Key 1 (Primary)']?.trim();
-      const k2 = values['OpenRouter Key 2 (Failover 1)']?.trim();
-      const k3 = values['OpenRouter Key 3 (Failover 2)']?.trim();
-      if (k1) {
-        localStorage.setItem('gear_openrouter_key_1', k1);
-        localStorage.setItem('gear_openrouter_key', k1);
-      } else {
-        localStorage.removeItem('gear_openrouter_key_1');
-        localStorage.removeItem('gear_openrouter_key');
-      }
-      if (k2) localStorage.setItem('gear_openrouter_key_2', k2);
-      else localStorage.removeItem('gear_openrouter_key_2');
-      if (k3) localStorage.setItem('gear_openrouter_key_3', k3);
-      else localStorage.removeItem('gear_openrouter_key_3');
-    }
-
-    if (id === 'render') {
-      const renderKey = values['Render API Key']?.trim();
-      if (renderKey) {
-        localStorage.setItem('gear_render_key', renderKey);
-      }
-      const serviceId = values['Service ID']?.trim();
-      if (serviceId) {
-        localStorage.setItem('gear_render_service_id', serviceId);
-      }
-    }
-
-    if (!connectedIntegrations.includes(id)) {
-      setConnectedIntegrations(prev => [...prev, id]);
-    }
-    setConfiguringIntegration(null);
-  };
-
-  const toggleIntegration = (id: string) => {
     if (connectedIntegrations.includes(id)) {
       setConnectedIntegrations(prev => prev.filter(i => i !== id));
-      if (id === 'render') localStorage.removeItem('gear_render_key');
-      if (id === 'openrouter') {
-        localStorage.removeItem('gear_openrouter_key_1');
-        localStorage.removeItem('gear_openrouter_key_2');
-        localStorage.removeItem('gear_openrouter_key_3');
-        localStorage.removeItem('gear_openrouter_key');
-      }
     } else {
       setConnectedIntegrations(prev => [...prev, id]);
     }
@@ -273,86 +166,37 @@ export default function IntegrationsPage({
             )}
           </motion.div>
         ) : (
-          <>
-            {/* Active Tab Content */}
-            <section className="space-y-6">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-neutral-900 border border-neutral-700">
-                  {integrationsTab === 'builtin' ? <BuiltInIcon className="w-5 h-5 text-white" /> : <PluginIcon className="w-5 h-5 text-white" />}
-                </div>
-                <div>
-                  <h2 className="text-xl font-bold">{integrationsTab === 'builtin' ? 'Built-in' : 'Plug-in'}</h2>
-                  <p className="text-xs text-neutral-500">
-                    {integrationsTab === 'builtin' ? 'Core features that power Gear Studio spaces.' : 'Extend your app with third-party services.'}
-                  </p>
-                </div>
+          <section className="space-y-6">
+            <div className="flex items-center gap-3">
+              <div className="p-2 rounded-lg bg-neutral-900 border border-neutral-700">
+                {integrationsTab === 'builtin' ? <BuiltInIcon className="w-5 h-5 text-white" /> : <PluginIcon className="w-5 h-5 text-white" />}
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {integrations[integrationsTab].map(item => (
-                  <div key={item.id} className={`group p-6 bg-neutral-950 border rounded-2xl transition-all ${configuringIntegration === item.id ? 'border-white ring-1 ring-white/40' : 'border-neutral-800 hover:border-neutral-600'}`}>
-                    <div className="flex items-start justify-between mb-4">
-                      <div className="p-3 bg-neutral-900 rounded-xl text-white group-hover:scale-110 transition-transform">{item.icon}</div>
-                      <button 
-                        type="button"
-                        onClick={() => handleConnect(item.id)}
-                        className={`text-[10px] font-bold uppercase tracking-widest px-3 py-1.5 rounded-full transition-all cursor-pointer ${connectedIntegrations.includes(item.id) ? 'bg-neutral-900 text-white border border-neutral-700' : 'bg-white text-black hover:bg-neutral-200'}`}
-                      >
-                        {connectedIntegrations.includes(item.id) ? 'Connected' : 'Connect'}
-                      </button>
-                    </div>
-                    <h3 className="font-bold">{item.name}</h3>
-                    <p className="text-xs text-neutral-400 mt-1 leading-relaxed">{item.desc}</p>
-                    
-                    {configuringIntegration === item.id && (
-                      <motion.div 
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: 'auto', opacity: 1 }}
-                        className="mt-6 pt-6 border-t border-neutral-800 space-y-4"
-                      >
-                        {item.fields?.map(field => (
-                          <div key={field.label} className="space-y-1.5">
-                            <label className="text-[10px] uppercase tracking-wider font-bold text-neutral-400">{field.label}</label>
-                            <input 
-                              type="password" 
-                              className="w-full bg-neutral-900 border border-neutral-700 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-white text-white font-mono"
-                              placeholder={field.placeholder || `Enter your ${field.label}`}
-                              value={formValues[item.id]?.[field.label] || ''}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setFormValues(prev => ({
-                                  ...prev,
-                                  [item.id]: {
-                                    ...(prev[item.id] || {}),
-                                    [field.label]: val
-                                  }
-                                }));
-                              }}
-                            />
-                          </div>
-                        ))}
-                        <div className="flex gap-2 pt-2">
-                          <button 
-                            type="button"
-                            onClick={() => handleSaveIntegration(item.id)}
-                            className="flex-1 py-2 bg-white hover:bg-neutral-200 text-black rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer"
-                          >
-                            Save & Connect
-                          </button>
-                          <button 
-                            type="button"
-                            onClick={() => setConfiguringIntegration(null)}
-                            className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 text-white rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </motion.div>
-                    )}
+              <div>
+                <h2 className="text-xl font-bold">{integrationsTab === 'builtin' ? 'Built-in' : 'Plug-in'}</h2>
+                <p className="text-xs text-neutral-500">
+                  {integrationsTab === 'builtin' ? 'Core features included in Gear Studio spaces.' : 'Extend your app with third-party services.'}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {integrations[integrationsTab].map(item => (
+                <div key={item.id} className="group p-6 bg-neutral-950 border border-neutral-800 hover:border-neutral-600 rounded-2xl transition-all">
+                  <div className="flex items-start justify-between mb-4">
+                    <div className="p-3 bg-neutral-900 rounded-xl text-white group-hover:scale-110 transition-transform">{item.icon}</div>
+                    <button 
+                      type="button"
+                      onClick={() => handleConnect(item.id)}
+                      className={`text-[10px] font-bold uppercase tracking-widest px-3 py-1.5 rounded-full transition-all cursor-pointer ${connectedIntegrations.includes(item.id) ? 'bg-neutral-900 text-white border border-neutral-700' : 'bg-white text-black hover:bg-neutral-200'}`}
+                    >
+                      {connectedIntegrations.includes(item.id) ? 'Connected' : 'Connect'}
+                    </button>
                   </div>
-                ))}
-              </div>
-            </section>
-          </>
+                  <h3 className="font-bold">{item.name}</h3>
+                  <p className="text-xs text-neutral-400 mt-1 leading-relaxed">{item.desc}</p>
+                </div>
+              ))}
+            </div>
+          </section>
         )}
       </main>
     </div>

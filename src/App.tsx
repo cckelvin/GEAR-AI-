@@ -133,7 +133,17 @@ export default function App() {
   const [viewCombinedCode, setViewCombinedCode] = useState('');
   const [isViewLoading, setIsViewLoading] = useState(false);
   const [authStep, setAuthStep] = useState<'signup' | 'otp' | 'login'>('signup');
-  const [session, setSession] = useState<any>(null);
+  const [session, setSession] = useState<any>(() => {
+    try {
+      const stored = localStorage.getItem('gear_auth_session');
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed && parsed.user) return parsed;
+      }
+    } catch {}
+    return null;
+  });
+  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(() => Boolean(getAuthToken()));
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authOtp, setAuthOtp] = useState('');
@@ -169,7 +179,7 @@ export default function App() {
   const [terminalHistory, setTerminalHistory] = useState<Array<{ command: string; output: string; time: string }>>([
     {
       command: 'web:ready',
-      output: 'Gear Studio Web Workspace\nStandard Stack: HTML5, CSS3, JavaScript (ESM), JSON\nEngine: OpenRouter 3-Key Failover Pool (Key 1 -> Key 2 -> Key 3)\nPersistence: Turso Cloud Database (libSQL) & Auth Ready',
+      output: 'Gear Studio Web Workspace\nStandard Stack: HTML5, CSS3, JavaScript (ESM), JSON\nWorkspace ready.',
       time: new Date().toLocaleTimeString()
     }
   ]);
@@ -833,7 +843,12 @@ document.addEventListener('DOMContentLoaded', () => {
               role: m.role as 'user' | 'ai',
               text: m.text,
               type: m.type as any,
-              status: m.status as any
+              status: m.status as any,
+              ...(typeof m.promptTokens === 'number' && m.promptTokens > 0 ? { promptTokens: m.promptTokens } : {}),
+              ...(typeof m.completionTokens === 'number' && m.completionTokens > 0 ? { completionTokens: m.completionTokens } : {}),
+              ...(typeof m.tokensUsed === 'number' && m.tokensUsed > 0 ? { tokensUsed: m.tokensUsed } : {}),
+              ...(typeof m.runtimeMs === 'number' && m.runtimeMs >= 0 ? { runtimeMs: m.runtimeMs } : {}),
+              ...(m.modelUsed ? { modelUsed: m.modelUsed } : {})
             }));
             setMessages(loadedMessages);
             localStorage.setItem(`gear_messages_${spaceId}`, JSON.stringify(loadedMessages));
@@ -1424,37 +1439,61 @@ document.addEventListener('DOMContentLoaded', () => {
       } catch (e) {}
     };
 
-    // 1. Verify active Turso session token if configured
-    if (isTursoConfigured && getAuthToken()) {
+    const existingToken = getAuthToken();
+
+    // 1. Verify active server session token if present
+    if (existingToken) {
+      let cancelled = false;
       tursoFetch('/api/auth/me')
         .then(async (res) => {
+          if (cancelled) return;
           if (res.ok) {
             const data = await res.json();
             if (data?.user) {
-              setSession({ user: data.user });
+              const verifiedSession = { user: data.user };
+              setSession(verifiedSession);
+              try {
+                localStorage.setItem('gear_auth_session', JSON.stringify(verifiedSession));
+              } catch {}
               return;
             }
           }
-          setAuthToken(null);
-          recoverLocalSession();
+          // Only sign the user out if the server explicitly rejects the token (401)
+          if (res.status === 401) {
+            setAuthToken(null);
+            localStorage.removeItem('gear_auth_session');
+            setSession(null);
+          } else {
+            // Preserve signed-in state on transient 5xx / unavailable responses
+            recoverLocalSession();
+          }
         })
         .catch(() => {
-          recoverLocalSession();
+          // Preserve signed-in state when offline or during transient network failures
+          if (!cancelled) recoverLocalSession();
+        })
+        .finally(() => {
+          if (!cancelled) setIsAuthChecking(false);
         });
+      return () => {
+        cancelled = true;
+      };
     } else {
-      // 2. Local session recovery when Turso is not configured or not signed in
+      // 2. Local session recovery when no server token is stored
       recoverLocalSession();
+      setIsAuthChecking(false);
     }
   }, [isTursoConfigured]);
 
   // Enforce mandatory authentication: redirect unauthenticated users to auth unless on landing or view
   useEffect(() => {
+    if (isAuthChecking) return;
     const publicPages = ['landing', 'auth', 'view'];
     if (!session && !publicPages.includes(currentPage)) {
       setAuthStep('signup');
       setCurrentPage('auth');
     }
-  }, [session, currentPage]);
+  }, [session, currentPage, isAuthChecking]);
 
   const handleSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1476,9 +1515,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (data?.token) {
           setAuthToken(data.token);
         }
-        localStorage.removeItem('gear_auth_session');
         if (data?.user) {
-          setSession({ user: data.user });
+          const nextSession = { user: data.user };
+          localStorage.setItem('gear_auth_session', JSON.stringify(nextSession));
+          setSession(nextSession);
           localStorage.setItem('gear_ai_user_name', data.user.user_metadata?.username || authEmail.split('@')[0] || 'developer');
         }
         setCurrentPage('dashboard');
@@ -1570,9 +1610,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (data?.token) {
           setAuthToken(data.token);
         }
-        localStorage.removeItem('gear_auth_session');
         if (data?.user) {
-          setSession({ user: data.user });
+          const nextSession = { user: data.user };
+          localStorage.setItem('gear_auth_session', JSON.stringify(nextSession));
+          setSession(nextSession);
           localStorage.setItem('gear_ai_user_name', data.user.user_metadata?.username || authEmail.split('@')[0] || 'developer');
         }
         setCurrentPage('dashboard');
@@ -2686,6 +2727,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
+    const requestStartTime = performance.now();
 
     try {
       const history = messages.reduce((acc: { role: "user" | "model"; parts: { text: string }[] }[], m) => {
@@ -2709,6 +2751,7 @@ document.addEventListener('DOMContentLoaded', () => {
         { spaceId: targetSpaceId, spaceName: targetSpaceName }
       );
       let fullResponse = "";
+      let reportedUsage: { promptTokens?: number; completionTokens?: number; totalTokens?: number } | null = null;
       
       // If user aborted or switched space while waiting for response:
       if (controller.signal.aborted || activeSpaceIdRef.current !== targetSpaceId) {
@@ -2726,9 +2769,13 @@ document.addEventListener('DOMContentLoaded', () => {
         }];
       });
 
-      for await (const chunk of stream) {
+      for await (const chunk of stream as AsyncGenerator<{ text?: string; usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number } }>) {
         if (controller.signal.aborted || activeSpaceIdRef.current !== targetSpaceId) {
           break;
+        }
+
+        if (chunk.usage) {
+          reportedUsage = chunk.usage;
         }
 
         const chunkText = chunk.text;
@@ -2813,13 +2860,39 @@ document.addEventListener('DOMContentLoaded', () => {
         return next;
       });
 
-      const updatedMessages = messages.concat([
-        userMessage,
-        { id: aiMessageId, role: 'ai', text: fullResponse, status: 'done' }
-      ]);
+      const runtimeMs = Math.max(1, Math.round(performance.now() - requestStartTime));
+      const estPromptChars =
+        currentInput.length +
+        history.reduce((sum, h) => sum + h.parts.reduce((ps, p) => ps + p.text.length, 0), 0) +
+        files.reduce((sum, f) => sum + f.content.length, 0);
+      const estPromptTokens = Math.max(1, Math.ceil(estPromptChars / 4));
+      const estCompletionTokens = Math.max(1, Math.ceil(fullResponse.length / 4));
+      const promptTokens = reportedUsage?.promptTokens && reportedUsage.promptTokens > 0
+        ? Math.round(reportedUsage.promptTokens)
+        : estPromptTokens;
+      const completionTokens = reportedUsage?.completionTokens && reportedUsage.completionTokens > 0
+        ? Math.round(reportedUsage.completionTokens)
+        : estCompletionTokens;
+      const tokensUsed = reportedUsage?.totalTokens && reportedUsage.totalTokens > 0
+        ? Math.round(reportedUsage.totalTokens)
+        : promptTokens + completionTokens;
+
+      const completedAiMessage: Message = {
+        id: aiMessageId,
+        role: 'ai',
+        text: fullResponse,
+        status: 'done',
+        promptTokens,
+        completionTokens,
+        tokensUsed,
+        runtimeMs,
+        modelUsed: activeModel
+      };
+
+      const updatedMessages = messages.concat([userMessage, completedAiMessage]);
 
       setMessages(prev => prev.map(m => 
-        m.id === aiMessageId ? { ...m, text: fullResponse, status: 'done' } : m
+        m.id === aiMessageId ? { ...m, ...completedAiMessage } : m
       ));
 
       // Final processing for space name
@@ -2854,7 +2927,7 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (session?.user?.id) {
-        await logUsageToTurso(activeModel);
+        await logUsageToTurso(activeModel, promptTokens, completionTokens);
       }
 
     } catch (error: any) {
@@ -2869,18 +2942,14 @@ document.addEventListener('DOMContentLoaded', () => {
       // Handle Groq and Gemini error structures
       try {
         const errorData = typeof error === 'string' ? JSON.parse(error) : error;
-        if (error?.message?.includes('No Groq API Key found') || error?.message?.includes('Intelligence Engine Key required') || errorData?.message?.includes('No Groq API Key found')) {
-          errorMessage = "🔑 Engine Key Required: Please configure your API key in Settings or click the 'Set Engine Key' button in the toolbar to power Ionic and Iconic project builders.";
-        } else if (error?.message?.includes('Invalid API Key') || error?.message?.includes('gsk_') || error?.message?.includes('Groq returned')) {
-          errorMessage = `⚠️ Access Error: ${error.message}. Please verify your API Key in Settings.`;
-        } else if (errorData?.error?.code === 429 || errorData?.status === 'RESOURCE_EXHAUSTED' || error?.message?.includes('429')) {
-          errorMessage = "⚠️ Quota Exceeded: You've reached the rate limit for your API key. Please wait a moment before trying again.";
+        if (errorData?.error?.code === 429 || errorData?.status === 'RESOURCE_EXHAUSTED' || error?.message?.includes('429')) {
+          errorMessage = "⚠️ Rate limit reached. Please wait a moment or try switching models.";
         } else if (errorData?.error?.code === 403 || errorData?.status === 'PERMISSION_DENIED' || error?.message?.includes('403')) {
-          errorMessage = "⚠️ Permission Denied: The API key does not have permission to access the requested model. Please check your credentials in Settings.";
+          errorMessage = "⚠️ This model isn't available right now. Please try switching to another model.";
         } else if (errorData?.error?.message) {
           errorMessage = errorData.error.message;
         } else if (error?.message?.includes('http status code: 0')) {
-          errorMessage = "⚠️ Connection Error: Request failed. Please check your internet connection or verify your API key in Settings.";
+          errorMessage = "⚠️ Connection Error: Request failed. Please check your internet connection and try again.";
         } else if (error?.message) {
           errorMessage = error.message;
         }
@@ -2888,18 +2957,20 @@ document.addEventListener('DOMContentLoaded', () => {
         if (error?.message) errorMessage = error.message;
       }
 
+      const errorRuntimeMs = Math.max(1, Math.round(performance.now() - requestStartTime));
       setMessages(prev => {
         if (activeSpaceIdRef.current !== targetSpaceId) return prev;
         const exists = prev.some(m => m.id === aiMessageId);
         if (exists) {
-          return prev.map(m => m.id === aiMessageId ? { ...m, text: errorMessage, isError: true, status: 'done' } : m);
+          return prev.map(m => m.id === aiMessageId ? { ...m, text: errorMessage, isError: true, status: 'done', runtimeMs: errorRuntimeMs } : m);
         }
         return [...prev, {
           id: generateId(),
           role: 'ai',
           text: errorMessage,
           isError: true,
-          status: 'done'
+          status: 'done',
+          runtimeMs: errorRuntimeMs
         }];
       });
     } finally {
@@ -2989,6 +3060,11 @@ document.addEventListener('DOMContentLoaded', () => {
         )}
       </div>
     );
+  }
+
+  // Wait for stored session verification before flashing AuthPage
+  if (!session && isAuthChecking && currentPage !== 'auth') {
+    return <div className="min-h-screen w-full bg-[#050505]" />;
   }
 
   // Mandatory Authentication: If user is not logged in, enforce AuthPage
@@ -3337,19 +3413,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     direction="down"
                     align="right"
                   />
-
-                  {/* Engine Status Indicator */}
-                  <div
-                    id="top-bar-groq-key-pill"
-                    className="px-2 py-1 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border bg-[#141414] border-neutral-800 text-emerald-400 select-none"
-                    title="Platform-Managed Engine Active"
-                  >
-                    <Key className="w-3 h-3 text-emerald-400" />
-                    <span className="font-mono text-[10px]">
-                      Engine Active
-                    </span>
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  </div>
                 </div>
 
                 {/* Right controls: Secrets, Plugins, Export, Help, Three Dot Menu (containing Versions & Push to Team) */}
@@ -4626,14 +4689,6 @@ document.addEventListener('DOMContentLoaded', () => {
                   direction="up"
                   align="right"
                 />
-
-                <div
-                  className="px-2 py-0.5 border rounded-full text-[8px] font-black uppercase tracking-wider flex items-center gap-1 shadow-sm border-emerald-500/40 bg-emerald-950/60 text-emerald-300"
-                  title="OpenRouter Free Model Pool Active"
-                >
-                  <Key className="w-2.5 h-2.5" />
-                  <span>OPENROUTER FREE</span>
-                </div>
               </div>
             </div>
           </div>

@@ -96,11 +96,14 @@ const verifyPassword = (password, storedHash) => {
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
+const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000; // 90 days
+const SESSION_RENEW_THRESHOLD_MS = 60 * 24 * 60 * 60 * 1000; // Renew when < 60 days remain
+
 const createUserSession = async (db, userId, req) => {
   const rawToken = crypto.randomBytes(32).toString('hex');
   const tokenHash = hashToken(rawToken);
   const sessionId = `ses_${crypto.randomBytes(12).toString('hex')}`;
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
   await db.execute({
     sql: `INSERT INTO user_sessions (session_id, user_id, token_hash, user_agent, ip_address, expires_at)
           VALUES (?, ?, ?, ?, ?, ?)`,
@@ -116,9 +119,10 @@ const getAuthUser = async (req) => {
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   if (!match) return null;
   const tokenHash = hashToken(match[1].trim());
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   const result = await db.execute({
-    sql: `SELECT u.user_id, u.username, u.email, u.role, u.plan, s.expires_at
+    sql: `SELECT s.session_id, u.user_id, u.username, u.email, u.role, u.plan, s.expires_at
           FROM user_sessions s
           JOIN user_info u ON u.user_id = s.user_id
           WHERE s.token_hash = ? AND s.expires_at > ?
@@ -127,6 +131,17 @@ const getAuthUser = async (req) => {
   });
   if (!result.rows.length) return null;
   const row = result.rows[0];
+
+  // Sliding session renewal so active users stay signed in
+  const expiresMs = Date.parse(String(row.expires_at || ''));
+  if (!Number.isFinite(expiresMs) || expiresMs - nowMs < SESSION_RENEW_THRESHOLD_MS) {
+    const newExpiresAt = new Date(nowMs + SESSION_TTL_MS).toISOString();
+    db.execute({
+      sql: 'UPDATE user_sessions SET expires_at = ? WHERE session_id = ?',
+      args: [newExpiresAt, String(row.session_id)]
+    }).catch(() => {});
+  }
+
   return {
     id: String(row.user_id),
     username: String(row.username),
@@ -462,10 +477,21 @@ const handleGeminiStream = async (req, res) => {
         config
       });
 
+      let usageMetadata = null;
       for await (const chunk of stream) {
         if (chunk.text) {
           res.write(`data: ${JSON.stringify({ text: chunk.text })}\n\n`);
         }
+        if (chunk.usageMetadata) {
+          usageMetadata = {
+            promptTokens: Number(chunk.usageMetadata.promptTokenCount || 0),
+            completionTokens: Number(chunk.usageMetadata.candidatesTokenCount || 0),
+            totalTokens: Number(chunk.usageMetadata.totalTokenCount || 0)
+          };
+        }
+      }
+      if (usageMetadata && (usageMetadata.totalTokens > 0 || usageMetadata.promptTokens > 0 || usageMetadata.completionTokens > 0)) {
+        res.write(`data: ${JSON.stringify({ usage: usageMetadata })}\n\n`);
       }
       res.write(`data: [DONE]\n\n`);
       res.end();
@@ -537,6 +563,7 @@ const handleOpenRouterStream = async (req, res) => {
             model: selectedModel,
             messages: formattedMessages,
             stream: true,
+            stream_options: { include_usage: true },
             temperature: 0.7
           })
         });
@@ -562,6 +589,8 @@ const handleOpenRouterStream = async (req, res) => {
         let buffer = '';
         let streamError = null;
 
+        let usageData = null;
+
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
@@ -579,6 +608,12 @@ const handleOpenRouterStream = async (req, res) => {
               if (parsed.error) {
                 streamError = parsed.error.message || JSON.stringify(parsed.error);
                 break;
+              }
+              if (parsed.usage) {
+                const pTok = Number(parsed.usage.prompt_tokens || 0);
+                const cTok = Number(parsed.usage.completion_tokens || 0);
+                const tTok = Number(parsed.usage.total_tokens || pTok + cTok);
+                usageData = { promptTokens: pTok, completionTokens: cTok, totalTokens: tTok };
               }
               const textChunk = parsed.choices?.[0]?.delta?.content || '';
               if (textChunk) {
@@ -601,6 +636,9 @@ const handleOpenRouterStream = async (req, res) => {
           continue;
         }
 
+        if (usageData && usageData.totalTokens > 0) {
+          res.write(`data: ${JSON.stringify({ usage: usageData })}\n\n`);
+        }
         res.write(`data: [DONE]\n\n`);
         res.end();
         streamedSuccessfully = true;
@@ -1179,7 +1217,7 @@ app.get('/api/db/spaces/:spaceId/messages', requireTursoAuth, async (req, res) =
     if (!own.rows.length) return res.status(404).json({ error: 'Space not found.' });
 
     const msgRes = await req.tursoDb.execute({
-      sql: `SELECT message_id, request, response, status, message_time
+      sql: `SELECT message_id, request, response, prompt_tokens, completion_tokens, usage_tokens, response_time_ms, model_used, status, message_time
             FROM space_messages
             WHERE space_id = ?
             ORDER BY message_time ASC`,
@@ -1188,12 +1226,21 @@ app.get('/api/db/spaces/:spaceId/messages', requireTursoAuth, async (req, res) =
     return res.json({
       messages: msgRes.rows.map(m => {
         const isAi = m.response !== null && m.response !== undefined && String(m.request || '') === '';
+        const promptTokens = Number(m.prompt_tokens || 0);
+        const completionTokens = Number(m.completion_tokens || 0);
+        const usageTokens = Number(m.usage_tokens || 0);
+        const responseTimeMs = m.response_time_ms !== null && m.response_time_ms !== undefined ? Number(m.response_time_ms) : undefined;
         return {
           id: String(m.message_id),
           role: isAi ? 'ai' : 'user',
           text: isAi ? String(m.response || '') : String(m.request || ''),
           type: 'text',
-          status: String(m.status || 'done')
+          status: String(m.status || 'done'),
+          ...(promptTokens > 0 ? { promptTokens } : {}),
+          ...(completionTokens > 0 ? { completionTokens } : {}),
+          ...(usageTokens > 0 ? { tokensUsed: usageTokens } : {}),
+          ...(responseTimeMs !== undefined && responseTimeMs >= 0 ? { runtimeMs: responseTimeMs } : {}),
+          ...(m.model_used ? { modelUsed: String(m.model_used) } : {})
         };
       })
     });
@@ -1272,14 +1319,26 @@ app.put('/api/db/spaces/:spaceId/sync', requireTursoAuth, async (req, res) => {
         if (!m || !m.id || !m.text || !String(m.text).trim()) continue;
         const isAi = m.role === 'ai';
         const status = ['loading', 'generating', 'done', 'error'].includes(m.status) ? m.status : 'done';
+        const pTok = Math.max(0, Math.round(Number(m.promptTokens || 0)));
+        const cTok = Math.max(0, Math.round(Number(m.completionTokens || 0)));
+        const tTok = Math.max(0, Math.round(Number(m.tokensUsed || (pTok + cTok) || 0)));
+        const runtimeMs = m.runtimeMs !== undefined && m.runtimeMs !== null && Number.isFinite(Number(m.runtimeMs))
+          ? Math.max(0, Math.round(Number(m.runtimeMs)))
+          : null;
+        const modelUsed = m.modelUsed ? String(m.modelUsed) : null;
         await req.tursoDb.execute({
-          sql: `INSERT INTO space_messages (message_id, space_id, user_id, request, response, status, message_time)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+          sql: `INSERT INTO space_messages (message_id, space_id, user_id, request, response, prompt_tokens, completion_tokens, usage_tokens, response_time_ms, model_used, status, message_time)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(message_id) DO UPDATE SET
                   request = excluded.request,
                   response = excluded.response,
+                  prompt_tokens = excluded.prompt_tokens,
+                  completion_tokens = excluded.completion_tokens,
+                  usage_tokens = excluded.usage_tokens,
+                  response_time_ms = excluded.response_time_ms,
+                  model_used = excluded.model_used,
                   status = excluded.status`,
-          args: [String(m.id), spaceId, req.authUser.id, isAi ? '' : String(m.text), isAi ? String(m.text) : null, status, nowIso]
+          args: [String(m.id), spaceId, req.authUser.id, isAi ? '' : String(m.text), isAi ? String(m.text) : null, pTok, cTok, tTok, runtimeMs, modelUsed, status, nowIso]
         });
       }
     }

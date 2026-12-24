@@ -8,6 +8,11 @@ export type Message = {
   fileName?: string;
   groundingSources?: { title: string, uri: string }[];
   isError?: boolean;
+  promptTokens?: number;
+  completionTokens?: number;
+  tokensUsed?: number;
+  runtimeMs?: number;
+  modelUsed?: string;
 };
 
 export type Space = {

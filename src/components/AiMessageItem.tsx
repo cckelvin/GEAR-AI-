@@ -509,10 +509,10 @@ export const AiMessageItem: React.FC<AiMessageItemProps> = ({
 
   return (
     <div className="flex justify-start w-full">
-      <div className={`w-full max-w-[96%] sm:max-w-[92%] p-4 sm:p-5 rounded-2xl text-xs transition-all ${
+      <div className={`w-full py-1 text-xs transition-all ${
         message.isError 
-          ? 'bg-red-950/20 text-red-300 border border-red-800/40' 
-          : 'bg-[#141416] text-neutral-200 border border-neutral-800/80 shadow-md'
+          ? 'px-3.5 py-2.5 rounded-xl bg-red-950/20 text-red-300 border border-red-800/40' 
+          : 'text-neutral-200'
       }`}>
         <div className="space-y-3.5">
           
@@ -632,6 +632,30 @@ export const AiMessageItem: React.FC<AiMessageItemProps> = ({
                   </motion.div>
                 )}
               </AnimatePresence>
+            </div>
+          )}
+
+          {/* Tokens used & runtime footer */}
+          {message.status !== 'generating' && (
+            (typeof message.tokensUsed === 'number' && message.tokensUsed > 0) ||
+            (typeof message.runtimeMs === 'number' && message.runtimeMs >= 0)
+          ) && (
+            <div className="pt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] font-mono text-neutral-500 select-none">
+              {typeof message.tokensUsed === 'number' && message.tokensUsed > 0 && (
+                <span>{message.tokensUsed.toLocaleString()} tokens</span>
+              )}
+              {typeof message.tokensUsed === 'number' && message.tokensUsed > 0 && typeof message.runtimeMs === 'number' && message.runtimeMs >= 0 && (
+                <span aria-hidden="true">·</span>
+              )}
+              {typeof message.runtimeMs === 'number' && message.runtimeMs >= 0 && (
+                <span>
+                  {message.runtimeMs < 1000
+                    ? `${Math.round(message.runtimeMs)}ms`
+                    : message.runtimeMs < 60000
+                      ? `${(message.runtimeMs / 1000).toFixed(1)}s`
+                      : `${Math.floor(message.runtimeMs / 60000)}m ${Math.round((message.runtimeMs % 60000) / 1000)}s`}
+                </span>
+              )}
             </div>
           )}
 

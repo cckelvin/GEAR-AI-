@@ -19,17 +19,7 @@ interface EnvironmentVariablesPageProps {
   onClose: () => void;
 }
 
-const COMMON_PRESETS = [
-  { name: 'OPENROUTER_API_KEY_1', placeholder: 'sk-or-v1-... (Primary Key)', type: 'openrouter' },
-  { name: 'OPENROUTER_API_KEY_2', placeholder: 'sk-or-v1-... (Secondary Failover)', type: 'openrouter' },
-  { name: 'OPENROUTER_API_KEY_3', placeholder: 'sk-or-v1-... (Tertiary Failover)', type: 'openrouter' },
-  { name: 'TURSO_DATABASE_URL', placeholder: 'libsql://your-db.turso.io', type: 'turso' },
-  { name: 'TURSO_AUTH_TOKEN', placeholder: 'Turso database auth token', type: 'turso' },
-  { name: 'GEMINI_API_KEY', placeholder: 'AIzaSy...', type: 'ai' },
-  { name: 'RENDER_API_KEY', placeholder: 'rnd_...', type: 'render' },
-  { name: 'SPACESHIP_API_KEY', placeholder: 'spaceship_key', type: 'spaceship' },
-  { name: 'SPACESHIP_API_SECRET', placeholder: 'spaceship_secret', type: 'spaceship' }
-];
+const COMMON_PRESETS: Array<{ name: string; placeholder: string; type: string }> = [];
 
 export default function EnvironmentVariablesPage({
   currentSpace,
@@ -111,16 +101,6 @@ export default function EnvironmentVariablesPage({
           target: targetScope
         });
       }
-
-      // Sync recognized keys
-      if (['OPENROUTER_API_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY'].includes(k)) {
-        localStorage.setItem('gear_openrouter_key_1', v);
-        localStorage.setItem('gear_openrouter_key', v);
-      } else if (k === 'OPENROUTER_API_KEY_2') {
-        localStorage.setItem('gear_openrouter_key_2', v);
-      } else if (k === 'OPENROUTER_API_KEY_3') {
-        localStorage.setItem('gear_openrouter_key_3', v);
-      }
     }
 
     saveEnvVars(updated);
@@ -173,22 +153,6 @@ export default function EnvironmentVariablesPage({
     }
 
     saveEnvVars(updated);
-
-    // If it's an OpenRouter, Gemini, or Supabase key, sync immediately to local storage
-    if (['OPENROUTER_API_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY'].includes(formattedKey)) {
-      localStorage.setItem('gear_openrouter_key_1', newValue.trim());
-      localStorage.setItem('gear_openrouter_key', newValue.trim());
-    } else if (formattedKey === 'OPENROUTER_API_KEY_2') {
-      localStorage.setItem('gear_openrouter_key_2', newValue.trim());
-    } else if (formattedKey === 'OPENROUTER_API_KEY_3') {
-      localStorage.setItem('gear_openrouter_key_3', newValue.trim());
-    } else if (['GEMINI_API_KEY', 'API_KEY', 'GEAR_API', 'VITE_GEAR_API'].includes(formattedKey)) {
-      localStorage.setItem('gear_gemini_key', newValue.trim());
-      localStorage.setItem('gear_api_key', newValue.trim());
-    } else if (['GROQ_API_KEY', 'GROQ_KEY', 'VITE_GROQ_API_KEY'].includes(formattedKey)) {
-      localStorage.setItem('gear_groq_key', newValue.trim());
-    }
-    
     setNewKey('');
     setNewValue('');
   };
@@ -196,21 +160,6 @@ export default function EnvironmentVariablesPage({
   const handleDelete = (id: string, name: string) => {
     const updated = envVars.filter(v => v.id !== id);
     saveEnvVars(updated);
-    
-    if (['OPENROUTER_API_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY'].includes(name)) {
-      localStorage.removeItem('gear_openrouter_key_1');
-      localStorage.removeItem('gear_openrouter_key');
-    } else if (name === 'OPENROUTER_API_KEY_2') {
-      localStorage.removeItem('gear_openrouter_key_2');
-    } else if (name === 'OPENROUTER_API_KEY_3') {
-      localStorage.removeItem('gear_openrouter_key_3');
-    } else if (['GEMINI_API_KEY', 'API_KEY', 'GEAR_API'].includes(name)) {
-      localStorage.removeItem('gear_gemini_key');
-      localStorage.removeItem('gear_api_key');
-    } else if (['GROQ_API_KEY', 'GROQ_KEY', 'VITE_GROQ_API_KEY'].includes(name)) {
-      localStorage.removeItem('gear_groq_key');
-    }
-
     showToast(`Deleted ${name}`);
   };
 
@@ -229,21 +178,9 @@ export default function EnvironmentVariablesPage({
       let pairedSecret = undefined;
       let pairedAnonKey = undefined;
 
-      if (v.name.includes('OPENROUTER')) {
-        testType = 'openrouter';
-      } else if (v.name.includes('TURSO') || v.name.includes('LIBSQL')) {
-        testType = 'turso';
-        if (v.name === 'TURSO_DATABASE_URL') {
-          pairedSecret = envVars.find(item => item.name === 'TURSO_AUTH_TOKEN')?.value;
-        } else {
-          pairedSecret = v.value;
-          const foundUrl = envVars.find(item => item.name === 'TURSO_DATABASE_URL')?.value;
-          pairedAnonKey = undefined;
-          keyToSend = foundUrl || 'server-env';
-        }
-      } else if (v.name.includes('GROQ')) {
+      if (v.name.includes('GROQ')) {
         testType = 'groq';
-      } else if (v.name.includes('GEMINI') || v.name.includes('AI_KEY') || v.name === 'API_KEY') {
+      } else if (v.name.includes('AI_KEY') || v.name === 'API_KEY') {
         testType = 'gemini';
       } else if (v.name.includes('SPACESHIP')) {
         testType = 'spaceship';
@@ -323,27 +260,29 @@ export default function EnvironmentVariablesPage({
         </div>
 
         {/* Quick Presets */}
-        <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-4">
-          <p className="text-[10px] uppercase tracking-widest text-neutral-400 font-bold mb-3 flex items-center gap-1.5">
-            <Zap className="w-3 h-3 text-white" />
-            Quick Presets
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {COMMON_PRESETS.map(preset => (
-              <button
-                key={preset.name}
-                type="button"
-                onClick={() => {
-                  setNewKey(preset.name);
-                }}
-                className="px-2.5 py-1.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 hover:border-neutral-500 rounded-lg text-xs font-mono text-neutral-300 transition-all cursor-pointer flex items-center gap-1.5"
-              >
-                <Plus className="w-3 h-3 text-neutral-400" />
-                {preset.name}
-              </button>
-            ))}
+        {COMMON_PRESETS.length > 0 && (
+          <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-4">
+            <p className="text-[10px] uppercase tracking-widest text-neutral-400 font-bold mb-3 flex items-center gap-1.5">
+              <Zap className="w-3 h-3 text-white" />
+              Quick Presets
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {COMMON_PRESETS.map(preset => (
+                <button
+                  key={preset.name}
+                  type="button"
+                  onClick={() => {
+                    setNewKey(preset.name);
+                  }}
+                  className="px-2.5 py-1.5 bg-neutral-900 hover:bg-neutral-800 border border-neutral-700 hover:border-neutral-500 rounded-lg text-xs font-mono text-neutral-300 transition-all cursor-pointer flex items-center gap-1.5"
+                >
+                  <Plus className="w-3 h-3 text-neutral-400" />
+                  {preset.name}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-8 text-left">
           {/* Add Form */}
@@ -361,7 +300,7 @@ export default function EnvironmentVariablesPage({
                   type="text"
                   value={newKey}
                   onChange={(e) => setNewKey(e.target.value)}
-                  placeholder="e.g. GEMINI_API_KEY"
+                  placeholder="e.g. MY_API_KEY"
                   className="w-full bg-neutral-900 border border-neutral-700 rounded-lg py-2 px-3 text-xs text-white focus:outline-none focus:border-white transition-all font-mono uppercase"
                   required
                 />
@@ -407,7 +346,7 @@ export default function EnvironmentVariablesPage({
                 <Key className="w-8 h-8 text-neutral-600 mb-3" />
                 <p className="text-xs font-bold text-neutral-400">No Environment Variables Configured</p>
                 <p className="text-[11px] text-neutral-500 mt-1 max-w-sm">
-                  Add secure secrets to connect API tokens, Gemini keys, Supabase credentials, or database connection strings for this project space.
+                  Add custom environment variables for your generated project space.
                 </p>
               </div>
             ) : (
@@ -499,12 +438,12 @@ export default function EnvironmentVariablesPage({
                   1. Standard Process.env
                 </div>
                 <code className="text-white break-all">
-                  const key = process.env.{envVars[0]?.name || 'GEMINI_API_KEY'};
+                  const key = process.env.{envVars[0]?.name || 'MY_API_KEY'};
                 </code>
               </div>
               <button
                 type="button"
-                onClick={() => copyToClipboard(`const key = process.env.${envVars[0]?.name || 'GEMINI_API_KEY'};`, 'process.env')}
+                onClick={() => copyToClipboard(`const key = process.env.${envVars[0]?.name || 'MY_API_KEY'};`, 'process.env')}
                 className="self-end px-2 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white rounded text-[10px] flex items-center gap-1 font-sans cursor-pointer transition-colors"
               >
                 {copiedSnippet === 'process.env' ? <Check className="w-3 h-3 text-white" /> : <Copy className="w-3 h-3" />}
@@ -519,12 +458,12 @@ export default function EnvironmentVariablesPage({
                   2. Window / Global ENV
                 </div>
                 <code className="text-white break-all">
-                  const key = window.ENV.{envVars[0]?.name || 'GEMINI_API_KEY'};
+                  const key = window.ENV.{envVars[0]?.name || 'MY_API_KEY'};
                 </code>
               </div>
               <button
                 type="button"
-                onClick={() => copyToClipboard(`const key = window.ENV.${envVars[0]?.name || 'GEMINI_API_KEY'};`, 'window.ENV')}
+                onClick={() => copyToClipboard(`const key = window.ENV.${envVars[0]?.name || 'MY_API_KEY'};`, 'window.ENV')}
                 className="self-end px-2 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white rounded text-[10px] flex items-center gap-1 font-sans cursor-pointer transition-colors"
               >
                 {copiedSnippet === 'window.ENV' ? <Check className="w-3 h-3 text-white" /> : <Copy className="w-3 h-3" />}
@@ -539,12 +478,12 @@ export default function EnvironmentVariablesPage({
                   3. Vite / ESM Style
                 </div>
                 <code className="text-white break-all">
-                  const key = import.meta.env.{envVars[0]?.name || 'GEMINI_API_KEY'};
+                  const key = import.meta.env.{envVars[0]?.name || 'MY_API_KEY'};
                 </code>
               </div>
               <button
                 type="button"
-                onClick={() => copyToClipboard(`const key = import.meta.env.${envVars[0]?.name || 'GEMINI_API_KEY'};`, 'import.meta.env')}
+                onClick={() => copyToClipboard(`const key = import.meta.env.${envVars[0]?.name || 'MY_API_KEY'};`, 'import.meta.env')}
                 className="self-end px-2 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white rounded text-[10px] flex items-center gap-1 font-sans cursor-pointer transition-colors"
               >
                 {copiedSnippet === 'import.meta.env' ? <Check className="w-3 h-3 text-white" /> : <Copy className="w-3 h-3" />}
@@ -559,12 +498,12 @@ export default function EnvironmentVariablesPage({
                   4. Built-in Getter Helper
                 </div>
                 <code className="text-white break-all">
-                  const key = getSecret('{envVars[0]?.name || 'GEMINI_API_KEY'}');
+                  const key = getSecret('{envVars[0]?.name || 'MY_API_KEY'}');
                 </code>
               </div>
               <button
                 type="button"
-                onClick={() => copyToClipboard(`const key = getSecret('${envVars[0]?.name || 'GEMINI_API_KEY'}');`, 'getSecret')}
+                onClick={() => copyToClipboard(`const key = getSecret('${envVars[0]?.name || 'MY_API_KEY'}');`, 'getSecret')}
                 className="self-end px-2 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white rounded text-[10px] flex items-center gap-1 font-sans cursor-pointer transition-colors"
               >
                 {copiedSnippet === 'getSecret' ? <Check className="w-3 h-3 text-white" /> : <Copy className="w-3 h-3" />}

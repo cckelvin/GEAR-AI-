@@ -20,110 +20,14 @@ function getOpenRouterModelCandidates(activeModel: AIModel, hasImages: boolean):
   return ordered;
 }
 
-function normalizeOpenRouterKey(raw: string | null | undefined): string {
-  if (!raw || typeof raw !== 'string') return '';
-  let k = raw.trim();
-  k = k.replace(/^["'`]+|["'`]+$/g, '').trim();
-  k = k.replace(/^(?:VITE_)?OPENROUTER_(?:API_)?KEY(?:_[123])?\s*=\s*/i, '').trim();
-  k = k.replace(/^["'`]+|["'`]+$/g, '').trim();
-  k = k.replace(/^Bearer\s+/i, '').trim();
-  if (!k || k.length <= 5 || /^(undefined|null|none|your[_-]?key|placeholder|sk-or-v1-\.\.\.)/i.test(k)) {
-    return '';
-  }
-  return k;
-}
-
 export function getEffectiveOpenRouterKeys(): string[] {
-  const keys: string[] = [];
-
-  // Read user-configured 3-key pool from localStorage & active space env.
-  // Server-side env keys (OPENROUTER_API_KEY_1/2/3) are resolved directly by server.js.
-  if (typeof window !== 'undefined') {
-    const k1 = normalizeOpenRouterKey(localStorage.getItem('gear_openrouter_key_1') || localStorage.getItem('gear_openrouter_key'));
-    const k2 = normalizeOpenRouterKey(localStorage.getItem('gear_openrouter_key_2'));
-    const k3 = normalizeOpenRouterKey(localStorage.getItem('gear_openrouter_key_3'));
-    if (k1) keys.push(k1);
-    if (k2) keys.push(k2);
-    if (k3) keys.push(k3);
-
-    const currentSpaceId = localStorage.getItem('gear_current_space_id');
-    if (currentSpaceId) {
-      try {
-        const storedEnv = localStorage.getItem(`gear_env_${currentSpaceId}`);
-        if (storedEnv) {
-          const parsed = JSON.parse(storedEnv);
-          if (Array.isArray(parsed)) {
-            const found1 = parsed.find((v: any) => v && ['OPENROUTER_API_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY'].includes(v.name?.toUpperCase()));
-            const found2 = parsed.find((v: any) => v && v.name?.toUpperCase() === 'OPENROUTER_API_KEY_2');
-            const found3 = parsed.find((v: any) => v && v.name?.toUpperCase() === 'OPENROUTER_API_KEY_3');
-            const e1 = normalizeOpenRouterKey(found1?.value);
-            const e2 = normalizeOpenRouterKey(found2?.value);
-            const e3 = normalizeOpenRouterKey(found3?.value);
-            if (e1 && !keys.includes(e1)) keys.unshift(e1);
-            if (e2 && !keys.includes(e2)) keys.push(e2);
-            if (e3 && !keys.includes(e3)) keys.push(e3);
-          }
-        }
-      } catch (e) {}
-    }
-  }
-
-  return Array.from(new Set(keys.filter(k => k.startsWith('sk-or-')))).slice(0, 3);
+  // Platform OpenRouter keys are managed strictly on the server.
+  return [];
 }
 
 export function getEffectiveGeminiApiKeys(): string[] {
-  const keys: string[] = [];
-
-  if (import.meta.env.VITE_GEMINI_API_KEY) keys.push(import.meta.env.VITE_GEMINI_API_KEY);
-  if (import.meta.env.VITE_GEAR_API) keys.push(import.meta.env.VITE_GEAR_API);
-
-  if (typeof window !== 'undefined') {
-    // Check current space env variables
-    const currentSpaceId = localStorage.getItem('gear_current_space_id');
-    if (currentSpaceId) {
-      try {
-        const storedEnv = localStorage.getItem(`gear_env_${currentSpaceId}`);
-        if (storedEnv) {
-          const parsed = JSON.parse(storedEnv);
-          if (Array.isArray(parsed)) {
-            const foundKey = parsed.find(
-              (v: any) => v && ['GEMINI_API_KEY', 'GEMINI_KEY', 'VITE_GEMINI_API_KEY', 'API_KEY', 'GEAR_API'].includes(v.name?.toUpperCase())
-            );
-            if (foundKey && foundKey.value && foundKey.value.trim()) {
-              keys.unshift(foundKey.value.trim());
-            }
-          }
-        }
-      } catch (e) {}
-    }
-
-    // Check all stored space env variables and localStorage
-    try {
-      const localGeminiKey = localStorage.getItem('gear_gemini_key') || localStorage.getItem('gear_api_key');
-      if (localGeminiKey) keys.push(localGeminiKey.trim());
-
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith('gear_env_')) {
-          const stored = localStorage.getItem(k);
-          if (stored) {
-            const parsed = JSON.parse(stored);
-            if (Array.isArray(parsed)) {
-              parsed.forEach((v: any) => {
-                if (v && ['GEMINI_API_KEY', 'GEMINI_KEY', 'API_KEY'].includes(v.name?.toUpperCase()) && v.value?.trim()) {
-                  if (!keys.includes(v.value.trim())) {
-                    keys.push(v.value.trim());
-                  }
-                }
-              });
-            }
-          }
-        }
-      }
-    } catch (e) {}
-  }
-
-  return keys.filter(k => k && k !== 'undefined' && k !== 'null' && k.length > 5);
+  // Platform Gemini keys are managed strictly on the server.
+  return [];
 }
 
 export function getEffectiveApiKeys(): string[] {
@@ -266,7 +170,7 @@ export async function generateCodeResponseStream(
   },
   envVars?: { name: string, value: string }[],
   spaceInfo?: { spaceId?: string, spaceName?: string }
-): Promise<AsyncIterable<{ text: string }>> {
+): Promise<AsyncIterable<{ text?: string; usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number } }>> {
   const activeModel = resolveAIModelId(settings?.activeModel || DEFAULT_AI_MODEL);
   const targetModel = AI_MODELS[activeModel].openrouterId;
 
@@ -378,6 +282,9 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
                 if (parsed.text) {
                   yield { text: parsed.text };
                 }
+                if (parsed.usage) {
+                  yield { usage: parsed.usage };
+                }
               } catch (e: any) {
                 if (e?.message && !(e instanceof SyntaxError)) {
                   throw e;
@@ -425,6 +332,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
               model: nvidiaModel,
               messages: formattedOpenRouterMessages,
               stream: true,
+              stream_options: { include_usage: true },
               temperature: 0.7
             })
           });
@@ -452,6 +360,12 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
                       const chunk = parsed.choices?.[0]?.delta?.content || '';
                       if (chunk) {
                         yield { text: chunk };
+                      }
+                      if (parsed.usage) {
+                        const pTok = Number(parsed.usage.prompt_tokens || 0);
+                        const cTok = Number(parsed.usage.completion_tokens || 0);
+                        const tTok = Number(parsed.usage.total_tokens || pTok + cTok);
+                        yield { usage: { promptTokens: pTok, completionTokens: cTok, totalTokens: tTok } };
                       }
                     } catch (e) {}
                   }
@@ -519,6 +433,15 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
                     if (delta) {
                       yield { text: delta };
                     }
+                    if (parsed.usageMetadata) {
+                      yield {
+                        usage: {
+                          promptTokens: Number(parsed.usageMetadata.promptTokenCount || 0),
+                          completionTokens: Number(parsed.usageMetadata.candidatesTokenCount || 0),
+                          totalTokens: Number(parsed.usageMetadata.totalTokenCount || 0)
+                        }
+                      };
+                    }
                   } catch (e) {}
                 }
               }
@@ -532,7 +455,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
     }
   }
 
-  throw new Error(lastServerError || "OpenRouter NVIDIA engine is unavailable. Please check your 3 OpenRouter API keys in environment or settings.");
+  throw new Error(lastServerError || "The AI engine is temporarily unavailable. Please try again or switch to another model.");
 }
 
 export async function generateCodeResponse(
@@ -729,5 +652,5 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
     }
   }
 
-  throw new Error(lastServerError || "Unable to reach the OpenRouter NVIDIA engine. Please verify your 3 OpenRouter API keys in environment or settings.");
+  throw new Error(lastServerError || "Unable to reach the AI engine right now. Please try again or switch to another model.");
 }

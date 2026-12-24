@@ -1,13 +1,40 @@
 // Client-side helper for server-backed Turso endpoints.
 // TURSO_DATABASE_URL and TURSO_AUTH_TOKEN stay strictly on the server.
 
-let inMemoryAuthToken: string | null = null;
+const AUTH_TOKEN_STORAGE_KEY = 'gear_auth_token';
+
+const readStoredAuthToken = (): string | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const stored = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    return stored && stored.trim() ? stored.trim() : null;
+  } catch {
+    return null;
+  }
+};
+
+let inMemoryAuthToken: string | null = readStoredAuthToken();
 let cachedTursoConfigured = false;
 
-export const getAuthToken = (): string | null => inMemoryAuthToken;
+export const getAuthToken = (): string | null => {
+  if (!inMemoryAuthToken) {
+    inMemoryAuthToken = readStoredAuthToken();
+  }
+  return inMemoryAuthToken;
+};
 
 export const setAuthToken = (token: string | null) => {
-  inMemoryAuthToken = token && token.trim() ? token.trim() : null;
+  const normalized = token && token.trim() ? token.trim() : null;
+  inMemoryAuthToken = normalized;
+  if (typeof window !== 'undefined') {
+    try {
+      if (normalized) {
+        window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, normalized);
+      } else {
+        window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      }
+    } catch {}
+  }
 };
 
 export const getIsTursoConfigured = (): boolean => cachedTursoConfigured;

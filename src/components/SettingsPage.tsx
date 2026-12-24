@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React from 'react';
 import { 
   Home, 
   Box, 
@@ -13,15 +13,7 @@ import {
   Sparkles,
   Check,
   Code,
-  Key,
-  Eye,
-  EyeOff,
-  CheckCircle2,
-  AlertCircle,
-  Loader2,
   Puzzle,
-  Zap,
-  Server,
   Globe,
   Palette,
   FileCode,
@@ -29,7 +21,6 @@ import {
 } from 'lucide-react';
 import { Space, AIModel } from '../types';
 import { AI_MODEL_LIST } from '../data/extensions';
-import { refreshPublicConfig } from '../lib/turso';
 
 interface SettingsPageProps {
   spaces: Space[];
@@ -52,123 +43,6 @@ export default function SettingsPage({
   setCurrentPage,
   onClose,
 }: SettingsPageProps) {
-  // OpenRouter 3-Key Pool State
-  const [openRouterKey1, setOpenRouterKey1] = useState(() => {
-    return localStorage.getItem('gear_openrouter_key_1') || localStorage.getItem('gear_openrouter_key') || '';
-  });
-  const [openRouterKey2, setOpenRouterKey2] = useState(() => {
-    return localStorage.getItem('gear_openrouter_key_2') || '';
-  });
-  const [openRouterKey3, setOpenRouterKey3] = useState(() => {
-    return localStorage.getItem('gear_openrouter_key_3') || '';
-  });
-
-  const [showKey1, setShowKey1] = useState(false);
-  const [showKey2, setShowKey2] = useState(false);
-  const [showKey3, setShowKey3] = useState(false);
-  const [openRouterNotice, setOpenRouterNotice] = useState<string | null>(null);
-  const [testingKeyIndex, setTestingKeyIndex] = useState<number | null>(null);
-  const [keyTestResults, setKeyTestResults] = useState<Record<number, { success: boolean; message: string }>>({});
-
-  // Turso Cloud Database Status (credentials live strictly in server secrets)
-  const [hasTurso, setHasTurso] = useState(false);
-  const [isTestingTurso, setIsTestingTurso] = useState(false);
-  const [tursoTestResult, setTursoTestResult] = useState<{ success: boolean; message: string } | null>(null);
-
-  useEffect(() => {
-    refreshPublicConfig().then(cfg => setHasTurso(cfg.hasTurso)).catch(() => {});
-  }, []);
-
-  const handleSaveOpenRouterKeys = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (openRouterKey1.trim()) {
-      localStorage.setItem('gear_openrouter_key_1', openRouterKey1.trim());
-      localStorage.setItem('gear_openrouter_key', openRouterKey1.trim());
-    } else {
-      localStorage.removeItem('gear_openrouter_key_1');
-      localStorage.removeItem('gear_openrouter_key');
-    }
-
-    if (openRouterKey2.trim()) {
-      localStorage.setItem('gear_openrouter_key_2', openRouterKey2.trim());
-    } else {
-      localStorage.removeItem('gear_openrouter_key_2');
-    }
-
-    if (openRouterKey3.trim()) {
-      localStorage.setItem('gear_openrouter_key_3', openRouterKey3.trim());
-    } else {
-      localStorage.removeItem('gear_openrouter_key_3');
-    }
-
-    setOpenRouterNotice("OpenRouter 3-key failover pool saved successfully!");
-    setTimeout(() => setOpenRouterNotice(null), 3500);
-  };
-
-  const handleTestKey = async (index: number, keyVal: string) => {
-    if (!keyVal.trim()) {
-      setKeyTestResults(prev => ({
-        ...prev,
-        [index]: { success: false, message: "Please enter an API key first." }
-      }));
-      return;
-    }
-
-    setTestingKeyIndex(index);
-    try {
-      const res = await fetch('/api/secrets/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'openrouter', key: keyVal.trim() })
-      });
-      const data = await res.json();
-      setKeyTestResults(prev => ({
-        ...prev,
-        [index]: { success: data.success, message: data.message || data.error || "Connection test completed." }
-      }));
-    } catch (err: any) {
-      setKeyTestResults(prev => ({
-        ...prev,
-        [index]: { success: false, message: err?.message || "Failed to reach server test endpoint." }
-      }));
-    } finally {
-      setTestingKeyIndex(null);
-    }
-  };
-
-  const handleTestTurso = async () => {
-    setIsTestingTurso(true);
-    setTursoTestResult(null);
-    try {
-      const cfg = await refreshPublicConfig();
-      setHasTurso(cfg.hasTurso);
-      if (!cfg.hasTurso) {
-        setTursoTestResult({
-          success: false,
-          message: "Set TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Settings -> Secrets first."
-        });
-        return;
-      }
-      const res = await fetch('/api/secrets/test', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ type: 'turso', key: 'server-env' })
-      });
-      const data = await res.json();
-      setTursoTestResult({
-        success: Boolean(data.success),
-        message: data.message || data.error || "Turso connection test finished."
-      });
-    } catch (err: any) {
-      setTursoTestResult({
-        success: false,
-        message: err?.message || "Failed to test Turso connection."
-      });
-    } finally {
-      setIsTestingTurso(false);
-    }
-  };
-
   const handleModelChange = (model: AIModel) => {
     setActiveModel(model);
     localStorage.setItem('gear_active_model', model);
@@ -300,7 +174,7 @@ export default function SettingsPage({
                   Active AI Model
                 </h2>
                 <p className="text-xs text-neutral-400 mt-1">
-                  Pick your default free model via OpenRouter. You can also switch quickly anytime from the model selector box in the editor and chat bar.
+                  Pick your default model. You can also switch quickly anytime from the model selector box in the editor and chat bar.
                 </p>
               </div>
             </div>
@@ -410,232 +284,6 @@ export default function SettingsPage({
                 <span className="mt-2 inline-block text-[9px] font-mono text-emerald-400 bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-900">
                   ● Native Standard
                 </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Section: OpenRouter 3-Key Failover Pool */}
-          <div className="space-y-4 pt-2 border-t border-neutral-800">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-xs font-black uppercase tracking-widest text-white flex items-center gap-2">
-                  <Key className="w-3.5 h-3.5 text-blue-400" />
-                  OpenRouter 3-Key NVIDIA Failover Engine
-                </h2>
-                <p className="text-xs text-neutral-400 mt-1">
-                  Configure up to three OpenRouter API keys to power NVIDIA Nemotron models. If Key 1 runs out of credits or hits rate limits, Key 2 takes over immediately, followed by Key 3.
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 text-[10px] font-mono text-blue-400 bg-blue-950/60 px-2.5 py-1 rounded-full border border-blue-800/80">
-                <Zap className="w-3 h-3 text-blue-400 fill-blue-400" />
-                <span>NVIDIA • 3-Key Pool</span>
-              </div>
-            </div>
-
-            {openRouterNotice && (
-              <div className="p-3 bg-emerald-950/80 border border-emerald-800 text-emerald-300 text-xs rounded-xl flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>{openRouterNotice}</span>
-              </div>
-            )}
-
-            <div className="p-5 rounded-2xl bg-[#141414] border border-[#262626] space-y-4">
-              {/* Key 1 */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-white flex items-center gap-2">
-                    <span className="w-4 h-4 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/40 text-[9px] flex items-center justify-center font-mono">1</span>
-                    <span>Primary OpenRouter Key (Key 1)</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => handleTestKey(1, openRouterKey1)}
-                    disabled={testingKeyIndex === 1 || !openRouterKey1.trim()}
-                    className="text-[10px] font-mono text-neutral-300 hover:text-white px-2 py-0.5 rounded bg-neutral-900 border border-neutral-700 hover:border-neutral-500 cursor-pointer disabled:opacity-40"
-                  >
-                    {testingKeyIndex === 1 ? 'Testing...' : 'Test Key 1'}
-                  </button>
-                </div>
-                <div className="relative">
-                  <input
-                    type={showKey1 ? 'text' : 'password'}
-                    value={openRouterKey1}
-                    onChange={(e) => setOpenRouterKey1(e.target.value)}
-                    placeholder="sk-or-v1-..."
-                    className="w-full bg-neutral-950 border border-neutral-800 focus:border-blue-500 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-600 font-mono pr-10 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowKey1(!showKey1)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-300 cursor-pointer"
-                  >
-                    {showKey1 ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-                {keyTestResults[1] && (
-                  <p className={`text-[10px] font-mono ${keyTestResults[1].success ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    {keyTestResults[1].success ? '✓ ' : '⚠ '}{keyTestResults[1].message}
-                  </p>
-                )}
-              </div>
-
-              {/* Key 2 */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-white flex items-center gap-2">
-                    <span className="w-4 h-4 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/40 text-[9px] flex items-center justify-center font-mono">2</span>
-                    <span>Secondary Failover Key (Key 2)</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => handleTestKey(2, openRouterKey2)}
-                    disabled={testingKeyIndex === 2 || !openRouterKey2.trim()}
-                    className="text-[10px] font-mono text-neutral-300 hover:text-white px-2 py-0.5 rounded bg-neutral-900 border border-neutral-700 hover:border-neutral-500 cursor-pointer disabled:opacity-40"
-                  >
-                    {testingKeyIndex === 2 ? 'Testing...' : 'Test Key 2'}
-                  </button>
-                </div>
-                <div className="relative">
-                  <input
-                    type={showKey2 ? 'text' : 'password'}
-                    value={openRouterKey2}
-                    onChange={(e) => setOpenRouterKey2(e.target.value)}
-                    placeholder="sk-or-v1-..."
-                    className="w-full bg-neutral-950 border border-neutral-800 focus:border-amber-500 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-600 font-mono pr-10 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowKey2(!showKey2)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-300 cursor-pointer"
-                  >
-                    {showKey2 ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-                {keyTestResults[2] && (
-                  <p className={`text-[10px] font-mono ${keyTestResults[2].success ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    {keyTestResults[2].success ? '✓ ' : '⚠ '}{keyTestResults[2].message}
-                  </p>
-                )}
-              </div>
-
-              {/* Key 3 */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-white flex items-center gap-2">
-                    <span className="w-4 h-4 rounded-full bg-purple-500/20 text-purple-400 border border-purple-500/40 text-[9px] flex items-center justify-center font-mono">3</span>
-                    <span>Tertiary Failover Key (Key 3)</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => handleTestKey(3, openRouterKey3)}
-                    disabled={testingKeyIndex === 3 || !openRouterKey3.trim()}
-                    className="text-[10px] font-mono text-neutral-300 hover:text-white px-2 py-0.5 rounded bg-neutral-900 border border-neutral-700 hover:border-neutral-500 cursor-pointer disabled:opacity-40"
-                  >
-                    {testingKeyIndex === 3 ? 'Testing...' : 'Test Key 3'}
-                  </button>
-                </div>
-                <div className="relative">
-                  <input
-                    type={showKey3 ? 'text' : 'password'}
-                    value={openRouterKey3}
-                    onChange={(e) => setOpenRouterKey3(e.target.value)}
-                    placeholder="sk-or-v1-..."
-                    className="w-full bg-neutral-950 border border-neutral-800 focus:border-purple-500 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-neutral-600 font-mono pr-10 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowKey3(!showKey3)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 hover:text-neutral-300 cursor-pointer"
-                  >
-                    {showKey3 ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-                {keyTestResults[3] && (
-                  <p className={`text-[10px] font-mono ${keyTestResults[3].success ? 'text-emerald-400' : 'text-amber-400'}`}>
-                    {keyTestResults[3].success ? '✓ ' : '⚠ '}{keyTestResults[3].message}
-                  </p>
-                )}
-              </div>
-
-              <div className="pt-2 flex items-center justify-between">
-                <span className="text-[10px] text-neutral-400 flex items-center gap-1.5">
-                  <Server className="w-3.5 h-3.5 text-neutral-500" />
-                  Keys are securely used for AI generation & live code streaming.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleSaveOpenRouterKeys()}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  Save 3-Key Pool
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Section: Turso Cloud Database */}
-          <div className="space-y-4 pt-2 border-t border-neutral-800">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-xs font-black uppercase tracking-widest text-white flex items-center gap-2">
-                  <Zap className="w-3.5 h-3.5 text-emerald-400" />
-                  Turso Cloud Database (libSQL)
-                </h2>
-                <p className="text-xs text-neutral-400 mt-1">
-                  Server-side SQLite/libSQL database for users, spaces, codebase files, messages, deployments, and usage logs.
-                </p>
-              </div>
-              <div className={`flex items-center gap-1.5 text-[10px] font-mono px-2.5 py-1 rounded-full border ${
-                hasTurso
-                  ? 'text-emerald-400 bg-emerald-950/60 border-emerald-800/80'
-                  : 'text-neutral-400 bg-neutral-900 border-neutral-800'
-              }`}>
-                <CheckCircle2 className="w-3 h-3" />
-                <span>{hasTurso ? 'Connected' : 'Not Configured'}</span>
-              </div>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-[#141414] border border-[#262626] space-y-4">
-              <div className="space-y-2 text-xs text-neutral-300 leading-relaxed">
-                <p>
-                  To keep database credentials private, add these two values in your platform <strong>Secrets / Environment</strong> settings (they are never stored in browser code):
-                </p>
-                <div className="grid grid-cols-1 gap-2 font-mono text-[11px]">
-                  <div className="px-3 py-2 rounded-xl bg-neutral-950 border border-neutral-800 text-neutral-200">
-                    TURSO_DATABASE_URL
-                  </div>
-                  <div className="px-3 py-2 rounded-xl bg-neutral-950 border border-neutral-800 text-neutral-200">
-                    TURSO_AUTH_TOKEN
-                  </div>
-                </div>
-              </div>
-
-              {tursoTestResult && (
-                <div className={`p-3 rounded-xl border text-xs font-mono flex items-center gap-2 ${
-                  tursoTestResult.success
-                    ? 'bg-emerald-950/60 border-emerald-800/80 text-emerald-300'
-                    : 'bg-amber-950/60 border-amber-800/80 text-amber-300'
-                }`}>
-                  {tursoTestResult.success ? <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" /> : <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />}
-                  <span>{tursoTestResult.message}</span>
-                </div>
-              )}
-
-              <div className="pt-2 flex items-center justify-between">
-                <span className="text-[10px] text-neutral-400 flex items-center gap-1.5">
-                  <Server className="w-3.5 h-3.5 text-neutral-500" />
-                  Schema file: <code className="text-neutral-300">turso-schema.sql</code>
-                </span>
-                <button
-                  type="button"
-                  onClick={handleTestTurso}
-                  disabled={isTestingTurso}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all cursor-pointer flex items-center gap-1.5"
-                >
-                  {isTestingTurso ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                  {isTestingTurso ? 'Testing...' : 'Test Turso Connection'}
-                </button>
               </div>
             </div>
           </div>

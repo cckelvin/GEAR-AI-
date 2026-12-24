@@ -88,7 +88,7 @@ export default function ModelSelector({
               <Sparkles className="w-3 h-3 text-neutral-400" />
               Choose Model
             </span>
-            <span className="text-[10px] text-neutral-500">Free via OpenRouter</span>
+            <span className="text-[10px] text-neutral-500">{AI_MODEL_LIST.length} models</span>
           </div>
 
           <div className="max-h-80 overflow-y-auto space-y-0.5">
