@@ -34,8 +34,10 @@ const getDynamicEnv = (names) => {
   return '';
 };
 
+const isVercel = Boolean(process.env.VERCEL);
+
 // Dynamic secret resolvers (kept strictly on the server)
-const getGeminiApiKey = () => getDynamicEnv(['GEMINI_API_KEY', 'VITE_GEMINI_API_KEY', 'API_KEY']);
+const getGeminiApiKey = () => getDynamicEnv(['GEMINI_API_KEY', 'VITE_GEMINI_API_KEY', 'API_KEY', 'VITE_GEAR_API']);
 const getTursoUrl = () => getDynamicEnv(['TURSO_DATABASE_URL', 'LIBSQL_URL']);
 const getTursoAuthToken = () => getDynamicEnv(['TURSO_AUTH_TOKEN', 'LIBSQL_AUTH_TOKEN']);
 const isTursoConfiguredServer = () => Boolean(getTursoUrl() && getTursoAuthToken());
@@ -160,31 +162,45 @@ const SPACESHIP_API_KEY = process.env.SPACESHIP_API_KEY || '';
 const SPACESHIP_API_SECRET = process.env.SPACESHIP_API_SECRET || '';
 const SPACESHIP_API_URL = (process.env.SPACESHIP_API_URL || "https://api.spaceship.com/v1").replace(/\/$/, "");
 
+// Normalize OpenRouter keys (strips quotes, accidental ENV_VAR=, and duplicate "Bearer " prefixes)
+const normalizeOpenRouterKey = (raw) => {
+  if (typeof raw !== 'string') return '';
+  let k = raw.trim();
+  k = k.replace(/^["'`]+|["'`]+$/g, '').trim();
+  k = k.replace(/^(?:VITE_)?OPENROUTER_(?:API_)?KEY(?:_[123])?\s*=\s*/i, '').trim();
+  k = k.replace(/^["'`]+|["'`]+$/g, '').trim();
+  k = k.replace(/^Bearer\s+/i, '').trim();
+  if (!k || k.length <= 5 || /^(undefined|null|none|your[_-]?key|placeholder|sk-or-v1-\.\.\.)/i.test(k)) {
+    return '';
+  }
+  return k;
+};
+
+const isLikelyOpenRouterKey = (key) => {
+  if (!key || typeof key !== 'string') return false;
+  return key.startsWith('sk-or-') || key.startsWith('__AISTUD');
+};
+
 // Helper to obtain OpenRouter 3-key failover pool in priority order
 const getOpenRouterKeyPool = (req) => {
-  const headerKey1 = req?.headers?.['x-openrouter-key-1'] || req?.headers?.['x-openrouter-key'];
-  const headerKey2 = req?.headers?.['x-openrouter-key-2'];
-  const headerKey3 = req?.headers?.['x-openrouter-key-3'];
-  const bodyKeys = Array.isArray(req?.body?.openrouterKeys) ? req.body.openrouterKeys : [];
-
-  const envKey1 = getDynamicEnv(['OPENROUTER_API_KEY_1', 'VITE_OPENROUTER_API_KEY_1', 'OPENROUTER_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY']);
-  const envKey2 = getDynamicEnv(['OPENROUTER_API_KEY_2', 'VITE_OPENROUTER_API_KEY_2', 'OPENROUTER_KEY_2']);
-  const envKey3 = getDynamicEnv(['OPENROUTER_API_KEY_3', 'VITE_OPENROUTER_API_KEY_3', 'OPENROUTER_KEY_3']);
-
-  const rawKeys = [
-    headerKey1 || envKey1,
-    headerKey2 || envKey2,
-    headerKey3 || envKey3,
-    ...bodyKeys
+  const candidates = [
+    req?.headers?.['x-openrouter-key-1'],
+    req?.headers?.['x-openrouter-key'],
+    req?.headers?.['x-openrouter-key-2'],
+    req?.headers?.['x-openrouter-key-3'],
+    ...(Array.isArray(req?.body?.openrouterKeys) ? req.body.openrouterKeys : []),
+    getDynamicEnv(['OPENROUTER_API_KEY_1', 'OPENROUTER_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY', 'VITE_OPENROUTER_API_KEY_1']),
+    getDynamicEnv(['OPENROUTER_API_KEY_2', 'OPENROUTER_KEY_2', 'VITE_OPENROUTER_API_KEY_2']),
+    getDynamicEnv(['OPENROUTER_API_KEY_3', 'OPENROUTER_KEY_3', 'VITE_OPENROUTER_API_KEY_3']),
   ];
 
-  return Array.from(
-    new Set(
-      rawKeys
-        .map(k => (typeof k === 'string' ? k.trim() : ''))
-        .filter(k => k && k !== 'undefined' && k !== 'null' && k.length > 5)
-    )
-  ).slice(0, 3);
+  const normalized = Array.from(
+    new Set(candidates.map(normalizeOpenRouterKey).filter(Boolean))
+  );
+
+  // Prefer valid OpenRouter key formats so stale/malformed client keys never shadow valid server secrets
+  const validFormat = normalized.filter(isLikelyOpenRouterKey);
+  return validFormat.slice(0, 3);
 };
 
 // Default NVIDIA Nemotron models available via OpenRouter
@@ -402,9 +418,11 @@ const handleGeminiStream = async (req, res) => {
     config.systemInstruction = systemInstructionText;
   }
 
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
+  if (!res.headersSent) {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+  }
 
   let streamedSuccessfully = false;
   let lastErr = null;
@@ -498,10 +516,11 @@ const handleOpenRouterStream = async (req, res) => {
 
         if (!response.ok) {
           const errorText = await response.text().catch(() => '');
-          console.warn(`[OpenRouter Stream] ${keyLabel} (${selectedModel}) failed (HTTP ${response.status}): ${errorText.slice(0, 150)}`);
           attemptErrors.push(`${keyLabel} [${selectedModel}] (HTTP ${response.status}): ${errorText.slice(0, 100)}`);
           if (response.status === 401 || response.status === 403) {
             invalidKeyIndices.add(idx);
+          } else {
+            console.warn(`[OpenRouter Stream] ${keyLabel} (${selectedModel}) failed (HTTP ${response.status}): ${errorText.slice(0, 150)}`);
           }
           continue;
         }
@@ -576,7 +595,6 @@ const handleOpenRouterStream = async (req, res) => {
   if (!streamedSuccessfully) {
     const geminiClient = getGeminiClient(req);
     if (geminiClient) {
-      console.warn('[OpenRouter] All OpenRouter keys/models exhausted. Falling back to server Gemini client...');
       return handleGeminiStream(req, res);
     }
 
@@ -682,10 +700,11 @@ const handleOpenRouterGenerate = async (req, res) => {
 
         if (!response.ok) {
           const errorText = await response.text().catch(() => '');
-          console.warn(`[OpenRouter Generate] ${keyLabel} (${selectedModel}) failed (HTTP ${response.status}):`, errorText.slice(0, 150));
           attemptErrors.push(`${keyLabel} [${selectedModel}] (HTTP ${response.status}): ${errorText.slice(0, 100)}`);
           if (response.status === 401 || response.status === 403) {
             invalidKeyIndices.add(idx);
+          } else {
+            console.warn(`[OpenRouter Generate] ${keyLabel} (${selectedModel}) failed (HTTP ${response.status}):`, errorText.slice(0, 150));
           }
           continue;
         }
@@ -711,7 +730,6 @@ const handleOpenRouterGenerate = async (req, res) => {
   // Fallback to Gemini if OpenRouter keys failed
   const geminiClient = getGeminiClient(req);
   if (geminiClient) {
-    console.warn('[OpenRouter] All OpenRouter keys/models exhausted. Falling back to Gemini generate...');
     return handleGeminiGenerate(req, res);
   }
 
@@ -738,6 +756,14 @@ app.post('/api/secrets/test', async (req, res) => {
   try {
     // OpenRouter Key Test against NVIDIA models
     if (type === 'openrouter' || type === 'ai') {
+      const normalizedKey = normalizeOpenRouterKey(key);
+      if (!normalizedKey || !isLikelyOpenRouterKey(normalizedKey)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid OpenRouter key format. OpenRouter API keys must start with 'sk-or-' (create one at openrouter.ai/keys)."
+        });
+      }
+
       const testModels = getOpenRouterModelCandidates('iconic');
       let lastError = "OpenRouter connection test failed";
 
@@ -746,7 +772,7 @@ app.post('/api/secrets/test', async (req, res) => {
           const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
             method: "POST",
             headers: {
-              "Authorization": `Bearer ${key.trim()}`,
+              "Authorization": `Bearer ${normalizedKey}`,
               "HTTP-Referer": "https://gearstudio.space",
               "X-Title": "Gear Studio",
               "Content-Type": "application/json"
@@ -1379,16 +1405,16 @@ app.post('/api/deploy', async (req, res) => {
   }
 });
 
-// Vite middleware for development
+// Vite middleware for development (disabled on Vercel serverless)
 let vite = null;
-if (process.env.NODE_ENV !== "production") {
+if (!isVercel && process.env.NODE_ENV !== "production") {
   const { createServer: createViteServer } = await import('vite');
   vite = await createViteServer({
     server: { middlewareMode: true },
     appType: "spa",
   });
   app.use(vite.middlewares);
-} else {
+} else if (!isVercel) {
   // Serve static files from the Vite build directory
   app.use(express.static(distPath));
 }
@@ -1397,6 +1423,9 @@ if (process.env.NODE_ENV !== "production") {
 app.get('*', async (req, res, next) => {
   const host = req.headers.host || '';
   const pathName = req.path;
+  if (pathName.startsWith('/api/')) {
+    return res.status(404).json({ error: 'API route not found.' });
+  }
   const slug = pathName.split('/')[1];
   const reserved = ['api', 'chat', 'editor', 'dashboard', 'integrations', 'auth', 'domains', 'view', 'static', 'assets', 'favicon', 'manifest', 'logo', 'robots.txt', 'ask'];
 
@@ -1588,6 +1617,10 @@ function generateCombinedCode(spaceFiles) {
   `;
 }
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server running on port ${PORT}`);
-});
+if (!isVercel) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running on port ${PORT}`);
+  });
+}
+
+export default app;

@@ -16,18 +16,31 @@ function getNvidiaModelCandidates(activeModel: AIModel, hasImages: boolean): str
   return [NVIDIA_OPENROUTER_MODELS.lightning, NVIDIA_OPENROUTER_MODELS.ultra, NVIDIA_OPENROUTER_MODELS.vision];
 }
 
+function normalizeOpenRouterKey(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let k = raw.trim();
+  k = k.replace(/^["'`]+|["'`]+$/g, '').trim();
+  k = k.replace(/^(?:VITE_)?OPENROUTER_(?:API_)?KEY(?:_[123])?\s*=\s*/i, '').trim();
+  k = k.replace(/^["'`]+|["'`]+$/g, '').trim();
+  k = k.replace(/^Bearer\s+/i, '').trim();
+  if (!k || k.length <= 5 || /^(undefined|null|none|your[_-]?key|placeholder|sk-or-v1-\.\.\.)/i.test(k)) {
+    return '';
+  }
+  return k;
+}
+
 export function getEffectiveOpenRouterKeys(): string[] {
   const keys: string[] = [];
 
   // Read user-configured 3-key pool from localStorage & active space env.
   // Server-side env keys (OPENROUTER_API_KEY_1/2/3) are resolved directly by server.js.
   if (typeof window !== 'undefined') {
-    const k1 = localStorage.getItem('gear_openrouter_key_1') || localStorage.getItem('gear_openrouter_key');
-    const k2 = localStorage.getItem('gear_openrouter_key_2');
-    const k3 = localStorage.getItem('gear_openrouter_key_3');
-    if (k1 && k1.trim()) keys.push(k1.trim());
-    if (k2 && k2.trim()) keys.push(k2.trim());
-    if (k3 && k3.trim()) keys.push(k3.trim());
+    const k1 = normalizeOpenRouterKey(localStorage.getItem('gear_openrouter_key_1') || localStorage.getItem('gear_openrouter_key'));
+    const k2 = normalizeOpenRouterKey(localStorage.getItem('gear_openrouter_key_2'));
+    const k3 = normalizeOpenRouterKey(localStorage.getItem('gear_openrouter_key_3'));
+    if (k1) keys.push(k1);
+    if (k2) keys.push(k2);
+    if (k3) keys.push(k3);
 
     const currentSpaceId = localStorage.getItem('gear_current_space_id');
     if (currentSpaceId) {
@@ -39,16 +52,19 @@ export function getEffectiveOpenRouterKeys(): string[] {
             const found1 = parsed.find((v: any) => v && ['OPENROUTER_API_KEY_1', 'OPENROUTER_API_KEY', 'OPENROUTER_KEY'].includes(v.name?.toUpperCase()));
             const found2 = parsed.find((v: any) => v && v.name?.toUpperCase() === 'OPENROUTER_API_KEY_2');
             const found3 = parsed.find((v: any) => v && v.name?.toUpperCase() === 'OPENROUTER_API_KEY_3');
-            if (found1?.value?.trim() && !keys.includes(found1.value.trim())) keys.unshift(found1.value.trim());
-            if (found2?.value?.trim() && !keys.includes(found2.value.trim())) keys.push(found2.value.trim());
-            if (found3?.value?.trim() && !keys.includes(found3.value.trim())) keys.push(found3.value.trim());
+            const e1 = normalizeOpenRouterKey(found1?.value);
+            const e2 = normalizeOpenRouterKey(found2?.value);
+            const e3 = normalizeOpenRouterKey(found3?.value);
+            if (e1 && !keys.includes(e1)) keys.unshift(e1);
+            if (e2 && !keys.includes(e2)) keys.push(e2);
+            if (e3 && !keys.includes(e3)) keys.push(e3);
           }
         }
       } catch (e) {}
     }
   }
 
-  return Array.from(new Set(keys.filter(k => k && k !== 'undefined' && k !== 'null' && k.length > 5))).slice(0, 3);
+  return Array.from(new Set(keys.filter(k => k.startsWith('sk-or-')))).slice(0, 3);
 }
 
 export function getEffectiveGeminiApiKeys(): string[] {
@@ -311,6 +327,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
   const nvidiaModels = getNvidiaModelCandidates(targetModel, hasImages);
 
   // 1. Try server streaming endpoint with OpenRouter 3-key NVIDIA pool
+  let lastServerError = '';
   try {
     const serverRes = await fetch('/api/openrouter/stream', {
       method: 'POST',
@@ -368,9 +385,13 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
         }
       }
       return serverStreamIterator();
+    } else {
+      const errBody = await serverRes.json().catch(() => null);
+      lastServerError = errBody?.error || `Server returned HTTP ${serverRes.status}`;
     }
   } catch (e: any) {
-    console.warn('Server streaming via /api/openrouter/stream failed:', e?.message || e);
+    lastServerError = e?.message || 'Unable to reach /api/openrouter/stream';
+    console.warn('Server streaming via /api/openrouter/stream failed:', lastServerError);
   }
 
   // 2. Direct client fallback with OpenRouter 3-Key Failover (Key 1 -> Key 2 -> Key 3) across NVIDIA models
@@ -508,7 +529,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
     }
   }
 
-  throw new Error("OpenRouter NVIDIA engine is unavailable. Please check your 3 OpenRouter API keys in environment or settings.");
+  throw new Error(lastServerError || "OpenRouter NVIDIA engine is unavailable. Please check your 3 OpenRouter API keys in environment or settings.");
 }
 
 export async function generateCodeResponse(
@@ -591,6 +612,7 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
   const nvidiaModels = getNvidiaModelCandidates(targetModel, hasImages);
 
   // 1. Try server generate endpoint with OpenRouter 3-key NVIDIA pool
+  let lastServerError = '';
   try {
     const serverRes = await fetch('/api/openrouter/generate', {
       method: 'POST',
@@ -614,9 +636,13 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
     if (serverRes.ok) {
       const data = await serverRes.json();
       return data.text || '';
+    } else {
+      const errBody = await serverRes.json().catch(() => null);
+      lastServerError = errBody?.error || `Server returned HTTP ${serverRes.status}`;
     }
-  } catch (e) {
-    console.warn('Server generate via /api/openrouter/generate failed:', e);
+  } catch (e: any) {
+    lastServerError = e?.message || 'Unable to reach /api/openrouter/generate';
+    console.warn('Server generate via /api/openrouter/generate failed:', lastServerError);
   }
 
   // 2. Direct client fallback with OpenRouter 3-Key Failover (Key 1 -> Key 2 -> Key 3) across NVIDIA models
@@ -700,5 +726,5 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
     }
   }
 
-  throw new Error("Unable to reach the OpenRouter NVIDIA engine. Please verify your 3 OpenRouter API keys in environment or settings.");
+  throw new Error(lastServerError || "Unable to reach the OpenRouter NVIDIA engine. Please verify your 3 OpenRouter API keys in environment or settings.");
 }
