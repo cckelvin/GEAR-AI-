@@ -250,6 +250,8 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
         messages: messagesPayload,
         systemInstruction,
         model: targetModel,
+        provider: AI_MODELS[activeModel].provider || 'openrouter',
+        images: hasImages && images ? images.map(img => ({ data: img.data, mimeType: img.mimeType })) : undefined,
         hasImages,
         openrouterKeys: openRouterKeys
       })
@@ -554,6 +556,8 @@ Whenever writing code that accesses APIs, backend services, or secrets, ALWAYS a
         messages: messagesPayload,
         systemInstruction,
         model: targetModel,
+        provider: AI_MODELS[activeModel].provider || 'openrouter',
+        images: hasImages && images ? images.map(img => ({ data: img.data, mimeType: img.mimeType })) : undefined,
         hasImages,
         openrouterKeys: openRouterKeys
       })

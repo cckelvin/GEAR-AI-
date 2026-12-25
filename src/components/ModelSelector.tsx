@@ -91,43 +91,61 @@ export default function ModelSelector({
             <span className="text-[10px] text-neutral-500">{AI_MODEL_LIST.length} models</span>
           </div>
 
-          <div className="max-h-80 overflow-y-auto space-y-0.5">
-            {AI_MODEL_LIST.map((model) => {
-              const isSelected = model.id === activeModel;
+          <div className="max-h-96 overflow-y-auto space-y-2 py-0.5">
+            {(
+              [
+                { label: 'Felo', provider: 'felo' },
+                { label: 'Gemini', provider: 'gemini' },
+                { label: 'Groq', provider: 'groq' },
+                { label: 'More Models', provider: 'openrouter' },
+              ] as const
+            ).map((group) => {
+              const items = AI_MODEL_LIST.filter((m) => (m.provider || 'openrouter') === group.provider);
+              if (items.length === 0) return null;
               return (
-                <button
-                  key={model.id}
-                  type="button"
-                  role="option"
-                  aria-selected={isSelected}
-                  onClick={() => handleSelect(model.id)}
-                  className={`w-full text-left px-2.5 py-2 rounded-xl transition-all flex items-start gap-2.5 cursor-pointer border ${
-                    isSelected
-                      ? 'bg-neutral-900 border-neutral-700'
-                      : 'bg-transparent border-transparent hover:bg-neutral-900/70'
-                  }`}
-                >
-                  <span
-                    className="w-2 h-2 rounded-full mt-1.5 shrink-0"
-                    style={{ backgroundColor: model.color }}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold text-white truncate">
-                        {model.name}
-                      </span>
-                      {model.supportsVision && (
-                        <Eye className="w-3 h-3 text-emerald-400 shrink-0" />
-                      )}
-                    </div>
-                    <p className="text-[11px] text-neutral-400 leading-snug mt-0.5">
-                      {model.tagline}
-                    </p>
+                <div key={group.provider} className="space-y-0.5">
+                  <div className="px-2.5 pt-1 pb-0.5 text-[9.5px] font-bold uppercase tracking-wider text-neutral-500">
+                    {group.label}
                   </div>
-                  {isSelected && (
-                    <Check className="w-3.5 h-3.5 text-white shrink-0 mt-1" />
-                  )}
-                </button>
+                  {items.map((model) => {
+                    const isSelected = model.id === activeModel;
+                    return (
+                      <button
+                        key={model.id}
+                        type="button"
+                        role="option"
+                        aria-selected={isSelected}
+                        onClick={() => handleSelect(model.id)}
+                        className={`w-full text-left px-2.5 py-2 rounded-xl transition-all flex items-start gap-2.5 cursor-pointer border ${
+                          isSelected
+                            ? 'bg-neutral-900 border-neutral-700'
+                            : 'bg-transparent border-transparent hover:bg-neutral-900/70'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full mt-1.5 shrink-0"
+                          style={{ backgroundColor: model.color }}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-bold text-white truncate">
+                              {model.name}
+                            </span>
+                            {model.supportsVision && (
+                              <Eye className="w-3 h-3 text-emerald-400 shrink-0" />
+                            )}
+                          </div>
+                          <p className="text-[11px] text-neutral-400 leading-snug mt-0.5">
+                            {model.tagline}
+                          </p>
+                        </div>
+                        {isSelected && (
+                          <Check className="w-3.5 h-3.5 text-white shrink-0 mt-1" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               );
             })}
           </div>

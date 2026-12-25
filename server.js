@@ -318,30 +318,141 @@ const formatOpenRouterMessages = (rawMessages, systemInstruction) => {
   return messages;
 };
 
-// Helper to obtain Gemini client instance (secondary fallback)
+// Normalize Felo API keys
+const normalizeFeloKey = (raw) => {
+  if (typeof raw !== 'string') return '';
+  let k = raw.trim();
+  k = k.replace(/^["'`]+|["'`]+$/g, '').trim();
+  k = k.replace(/^(?:VITE_)?FELO_(?:API_)?(?:KEY|TOKEN)\s*=\s*/i, '').trim();
+  k = k.replace(/^["'`]+|["'`]+$/g, '').trim();
+  k = k.replace(/^Bearer\s+/i, '').trim();
+  if (!k || k.length <= 5 || /^(undefined|null|none|your[_-]?key|placeholder)/i.test(k)) {
+    return '';
+  }
+  return k;
+};
+
+const getFeloApiKey = () => {
+  const raw = getDynamicEnv(['FELO_API_KEY', 'FELO_KEY', 'FELO_API_TOKEN', 'VITE_FELO_API_KEY']);
+  return normalizeFeloKey(raw);
+};
+
+const getFeloApiUrl = () => {
+  const raw = getDynamicEnv(['FELO_API_URL', 'FELO_BASE_URL']) || 'https://openapi.felo.ai/api/v1';
+  const cleaned = raw.trim().replace(/^["'`]+|["'`]+$/g, '').replace(/\/+$/, '');
+  return cleaned.endsWith('/chat/completions') ? cleaned : `${cleaned}/chat/completions`;
+};
+
+const isFeloRequest = (model, provider) => {
+  if (provider === 'felo') return true;
+  if (typeof model === 'string' && /^subq-savant/i.test(model.trim())) return true;
+  return false;
+};
+
+// Normalize Groq keys
+const normalizeGroqKey = (raw) => {
+  if (typeof raw !== 'string') return '';
+  let k = raw.trim();
+  k = k.replace(/^["'`]+|["'`]+$/g, '').trim();
+  k = k.replace(/^(?:VITE_)?GROQ_(?:API_)?KEY(?:_[123])?\s*=\s*/i, '').trim();
+  k = k.replace(/^["'`]+|["'`]+$/g, '').trim();
+  k = k.replace(/^Bearer\s+/i, '').trim();
+  if (!k || k.length <= 5 || /^(undefined|null|none|your[_-]?key|placeholder)/i.test(k)) {
+    return '';
+  }
+  return k;
+};
+
+const getGroqKeyPool = () => {
+  const candidates = [
+    getDynamicEnv(['GROQ_API_KEY', 'GROQ_API_KEY_1', 'GROQ_KEY', 'VITE_GROQ_API_KEY']),
+    getDynamicEnv(['GROQ_API_KEY_2', 'GROQ_KEY_2']),
+    getDynamicEnv(['GROQ_API_KEY_3', 'GROQ_KEY_3']),
+  ];
+  return Array.from(new Set(candidates.map(normalizeGroqKey).filter(Boolean)));
+};
+
+const GROQ_MODELS = {
+  'gpt-oss-120b': 'openai/gpt-oss-120b',
+  'openai/gpt-oss-120b': 'openai/gpt-oss-120b',
+  'gpt-oss-90b': 'openai/gpt-oss-120b',
+  'openai/gpt-oss-90b': 'openai/gpt-oss-120b',
+  'gpt-oss-20b': 'openai/gpt-oss-20b',
+  'openai/gpt-oss-20b': 'openai/gpt-oss-20b',
+};
+
+const getGroqModelCandidates = (requestedModel) => {
+  const trimmed = typeof requestedModel === 'string' ? requestedModel.trim() : '';
+  const candidates = [];
+  if (GROQ_MODELS[trimmed]) {
+    candidates.push(GROQ_MODELS[trimmed]);
+  }
+  candidates.push('openai/gpt-oss-120b', 'openai/gpt-oss-20b');
+  return Array.from(new Set(candidates));
+};
+
+const isGroqRequest = (model, provider) => {
+  if (provider === 'groq') return true;
+  if (typeof model === 'string' && (GROQ_MODELS[model.trim()] || model.startsWith('openai/gpt-oss-'))) return true;
+  return false;
+};
+
+// Supported Gemini 2.5 - 3.5 models
+const GEMINI_MODEL_MAP = {
+  'gemini-3.5-flash': 'gemini-3.5-flash',
+  'gemini-3.5-flash-lite': 'gemini-3.5-flash-lite',
+  'gemini-3.1-pro': 'gemini-3.1-pro-preview',
+  'gemini-3.1-pro-preview': 'gemini-3.1-pro-preview',
+  'gemini-3-flash': 'gemini-3-flash-preview',
+  'gemini-3-flash-preview': 'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite': 'gemini-3.1-flash-lite',
+  'gemini-2.5-pro': 'gemini-2.5-pro',
+  'gemini-2.5-flash': 'gemini-2.5-flash',
+  'gemini-2.5-flash-lite': 'gemini-2.5-flash-lite',
+};
+
+const isGeminiRequest = (model, provider) => {
+  if (provider === 'gemini') return true;
+  if (typeof model === 'string' && (GEMINI_MODEL_MAP[model.trim()] || /^gemini-(2\.5|3)/.test(model.trim()))) return true;
+  return false;
+};
+
+// Helper to obtain Gemini client instance
 const getGeminiClient = (req) => {
-  const customKey = req?.headers?.['x-gemini-key'] || req?.headers?.['x-groq-key'];
+  const customKey = req?.headers?.['x-gemini-key'];
   const effectiveKey = customKey || getGeminiApiKey();
   if (effectiveKey) {
-    return new GoogleGenAI({ apiKey: effectiveKey });
+    return new GoogleGenAI({
+      apiKey: effectiveKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+    });
   }
   try {
-    return new GoogleGenAI();
+    return new GoogleGenAI({
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } }
+    });
   } catch (e) {
     return null;
   }
 };
 
-// Map requested model to candidates:
+// Map requested model to ordered Gemini candidates
 const getGeminiModelCandidates = (requestedModel) => {
-  if (requestedModel === 'ionic' || requestedModel === 'gemini-3-flash' || requestedModel === 'gemini-3-flash-preview') {
-    return ['gemini-3.8-flash', 'gemini-3.1-pro-preview'];
+  const trimmed = typeof requestedModel === 'string' ? requestedModel.trim() : '';
+  const candidates = [];
+  if (GEMINI_MODEL_MAP[trimmed]) {
+    candidates.push(GEMINI_MODEL_MAP[trimmed]);
+  } else if (/^gemini-(2\.5|3)/.test(trimmed)) {
+    candidates.push(trimmed);
+  } else if (trimmed === 'ionic') {
+    candidates.push('gemini-3.5-flash', 'gemini-3.1-pro-preview');
   }
-  return ['gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+  candidates.push('gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-3.1-flash-lite');
+  return Array.from(new Set(candidates));
 };
 
-// Helper to format raw chat messages into @google/genai contents
-const formatGeminiContents = (rawMessages) => {
+// Helper to format raw chat messages (plus optional images) into @google/genai contents
+const formatGeminiContents = (rawMessages, images) => {
   const contents = [];
   if (Array.isArray(rawMessages)) {
     for (const msg of rawMessages) {
@@ -366,6 +477,35 @@ const formatGeminiContents = (rawMessages) => {
   }
   if (contents.length === 0) {
     contents.push({ role: 'user', parts: [{ text: 'Hello' }] });
+  }
+  if (Array.isArray(images) && images.length > 0) {
+    const imageParts = [];
+    for (const img of images) {
+      if (!img || !img.data || typeof img.data !== 'string') continue;
+      const base64Data = img.data.includes(',') ? img.data.split(',')[1] : img.data;
+      if (base64Data) {
+        imageParts.push({
+          inlineData: {
+            mimeType: img.mimeType || 'image/png',
+            data: base64Data
+          }
+        });
+      }
+    }
+    if (imageParts.length > 0) {
+      let lastUserIdx = -1;
+      for (let i = contents.length - 1; i >= 0; i--) {
+        if (contents[i].role === 'user') {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      if (lastUserIdx >= 0) {
+        contents[lastUserIdx].parts = [...imageParts, ...contents[lastUserIdx].parts];
+      } else {
+        contents.push({ role: 'user', parts: [...imageParts, { text: 'Analyze the attached image.' }] });
+      }
+    }
   }
   return contents;
 };
@@ -435,19 +575,19 @@ app.post('/ask', async (req, res) => {
   res.status(500).json({ error: "Failed to generate answer" });
 });
 
-// Fallback Gemini stream handler
+// Gemini stream handler
 const handleGeminiStream = async (req, res) => {
-  const { messages, model, systemInstruction } = req.body;
+  const { messages, model, systemInstruction, images } = req.body;
   const client = getGeminiClient(req);
 
   if (!client) {
     return res.status(500).json({ 
-      error: "No AI API key found. Please configure OpenRouter or Gemini credentials." 
+      error: "GEMINI_API_KEY is not configured on the server." 
     });
   }
 
   const modelCandidates = getGeminiModelCandidates(model);
-  const contents = formatGeminiContents(messages);
+  const contents = formatGeminiContents(messages, images);
 
   let systemInstructionText = systemInstruction || '';
   if (!systemInstructionText && Array.isArray(messages)) {
@@ -514,9 +654,384 @@ const handleGeminiStream = async (req, res) => {
   }
 };
 
-// OpenRouter SSE Stream handler with sequential 3-key failover across NVIDIA models
+// Groq SSE Stream handler (GPT-OSS 120B / 20B)
+const handleGroqStream = async (req, res) => {
+  const { messages, model, systemInstruction } = req.body;
+  const keyPool = getGroqKeyPool();
+
+  if (keyPool.length === 0) {
+    return res.status(503).json({
+      error: "GROQ_API_KEY is not configured on the server yet. Add it in your server environment secrets or switch to a Gemini model."
+    });
+  }
+
+  const modelCandidates = getGroqModelCandidates(model);
+  const formattedMessages = formatOpenRouterMessages(messages, systemInstruction);
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+
+  const attemptErrors = [];
+  for (const selectedModel of modelCandidates) {
+    for (let idx = 0; idx < keyPool.length; idx++) {
+      const currentKey = keyPool[idx];
+      let emittedAnyText = false;
+      try {
+        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${currentKey}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: selectedModel,
+            messages: formattedMessages,
+            stream: true,
+            stream_options: { include_usage: true },
+            temperature: 0.7
+          })
+        });
+
+        if (!response.ok) {
+          const errorText = await response.text().catch(() => '');
+          attemptErrors.push(`Groq Key ${idx + 1} [${selectedModel}] (HTTP ${response.status}): ${errorText.slice(0, 120)}`);
+          continue;
+        }
+
+        if (!response.body) {
+          attemptErrors.push(`Groq Key ${idx + 1} [${selectedModel}]: Empty response body`);
+          continue;
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let usageData = null;
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data: ')) continue;
+            const dataStr = trimmed.slice(6).trim();
+            if (dataStr === '[DONE]') break;
+            try {
+              const parsed = JSON.parse(dataStr);
+              const usage = parsed.usage || parsed.x_groq?.usage;
+              if (usage) {
+                const pTok = Number(usage.prompt_tokens || 0);
+                const cTok = Number(usage.completion_tokens || 0);
+                const tTok = Number(usage.total_tokens || pTok + cTok);
+                usageData = { promptTokens: pTok, completionTokens: cTok, totalTokens: tTok };
+              }
+              const textChunk = parsed.choices?.[0]?.delta?.content || '';
+              if (textChunk) {
+                emittedAnyText = true;
+                res.write(`data: ${JSON.stringify({ text: textChunk })}\n\n`);
+              }
+            } catch {}
+          }
+        }
+
+        if (!emittedAnyText) {
+          attemptErrors.push(`Groq Key ${idx + 1} [${selectedModel}]: Stream ended without content`);
+          continue;
+        }
+
+        if (usageData && usageData.totalTokens > 0) {
+          res.write(`data: ${JSON.stringify({ usage: usageData })}\n\n`);
+        }
+        res.write(`data: [DONE]\n\n`);
+        res.end();
+        return;
+      } catch (err) {
+        attemptErrors.push(`Groq Key ${idx + 1} [${selectedModel}]: ${err.message}`);
+        if (emittedAnyText) {
+          res.write(`data: [DONE]\n\n`);
+          res.end();
+          return;
+        }
+      }
+    }
+  }
+
+  const msg = attemptErrors[attemptErrors.length - 1] || 'Groq model request failed.';
+  if (!res.headersSent) {
+    res.status(502).json({ error: msg });
+  } else {
+    res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+    res.write(`data: [DONE]\n\n`);
+    res.end();
+  }
+};
+
+// Groq non-streaming generate handler (GPT-OSS 120B / 20B)
+const handleGroqGenerate = async (req, res) => {
+  const { messages, model, systemInstruction } = req.body;
+  const keyPool = getGroqKeyPool();
+
+  if (keyPool.length === 0) {
+    return res.status(503).json({
+      error: "GROQ_API_KEY is not configured on the server yet. Add it in your server environment secrets or switch to a Gemini model."
+    });
+  }
+
+  const modelCandidates = getGroqModelCandidates(model);
+  const formattedMessages = formatOpenRouterMessages(messages, systemInstruction);
+  const attemptErrors = [];
+
+  for (const selectedModel of modelCandidates) {
+    for (let idx = 0; idx < keyPool.length; idx++) {
+      try {
+        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${keyPool[idx]}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: selectedModel,
+            messages: formattedMessages,
+            stream: false,
+            temperature: 0.7
+          })
+        });
+        if (!response.ok) {
+          const errorText = await response.text().catch(() => '');
+          attemptErrors.push(`Groq Key ${idx + 1} [${selectedModel}] (HTTP ${response.status}): ${errorText.slice(0, 120)}`);
+          continue;
+        }
+        const data = await response.json();
+        const text = data.choices?.[0]?.message?.content || '';
+        if (text) {
+          return res.json({ text, model: selectedModel, provider: 'groq' });
+        }
+        attemptErrors.push(`Groq Key ${idx + 1} [${selectedModel}]: Empty response`);
+      } catch (err) {
+        attemptErrors.push(`Groq Key ${idx + 1} [${selectedModel}]: ${err.message}`);
+      }
+    }
+  }
+
+  res.status(502).json({ error: attemptErrors[attemptErrors.length - 1] || 'Groq model request failed.' });
+};
+
+// Felo API SSE Stream handler (subq-savant-1.5)
+const handleFeloStream = async (req, res) => {
+  const { messages, model, systemInstruction } = req.body;
+  const feloKey = getFeloApiKey();
+
+  if (!feloKey) {
+    return res.status(503).json({
+      error: "FELO_API_KEY is not configured on the server yet. Add it in your server environment secrets to run subq-savant-1.5."
+    });
+  }
+
+  const targetModel = (typeof model === 'string' && /^subq-savant/i.test(model.trim()))
+    ? model.trim()
+    : 'subq-savant-1.5';
+  const endpoint = getFeloApiUrl();
+  const formattedMessages = formatOpenRouterMessages(messages, systemInstruction);
+
+  const sendRequest = async (includeUsage) => {
+    const body = {
+      model: targetModel,
+      messages: formattedMessages,
+      stream: true,
+      temperature: 0.7
+    };
+    if (includeUsage) {
+      body.stream_options = { include_usage: true };
+    }
+    return fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${feloKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(body)
+    });
+  };
+
+  try {
+    let response = await sendRequest(true);
+    // Retry without stream_options if upstream rejects it
+    if (response.status === 400) {
+      const errPreview = await response.text().catch(() => '');
+      if (/stream_options|include_usage/i.test(errPreview)) {
+        response = await sendRequest(false);
+      } else {
+        return res.status(400).json({ error: `Felo API [${targetModel}] (HTTP 400): ${errPreview.slice(0, 200)}` });
+      }
+    }
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      return res.status(response.status >= 400 && response.status < 600 ? response.status : 502).json({
+        error: `Felo API [${targetModel}] (HTTP ${response.status}): ${errorText.slice(0, 200)}`
+      });
+    }
+
+    if (!response.body) {
+      return res.status(502).json({ error: `Felo API [${targetModel}]: Empty response body` });
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let usageData = null;
+    let emittedAnyText = false;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data: ')) continue;
+        const dataStr = trimmed.slice(6).trim();
+        if (dataStr === '[DONE]') break;
+        try {
+          const parsed = JSON.parse(dataStr);
+          if (parsed.error) {
+            const errMsg = parsed.error.message || JSON.stringify(parsed.error);
+            res.write(`data: ${JSON.stringify({ error: errMsg })}\n\n`);
+            res.write(`data: [DONE]\n\n`);
+            res.end();
+            return;
+          }
+          if (parsed.usage) {
+            const pTok = Number(parsed.usage.prompt_tokens || parsed.usage.input_tokens || 0);
+            const cTok = Number(parsed.usage.completion_tokens || parsed.usage.output_tokens || 0);
+            const tTok = Number(parsed.usage.total_tokens || pTok + cTok);
+            usageData = { promptTokens: pTok, completionTokens: cTok, totalTokens: tTok };
+          }
+          const textChunk =
+            parsed.choices?.[0]?.delta?.content ??
+            parsed.choices?.[0]?.message?.content ??
+            parsed.delta?.text ??
+            '';
+          if (textChunk) {
+            emittedAnyText = true;
+            res.write(`data: ${JSON.stringify({ text: textChunk })}\n\n`);
+          }
+        } catch {}
+      }
+    }
+
+    if (!emittedAnyText && buffer.trim()) {
+      try {
+        const parsed = JSON.parse(buffer.trim());
+        const fallbackText = parsed.choices?.[0]?.message?.content || '';
+        if (fallbackText) {
+          emittedAnyText = true;
+          res.write(`data: ${JSON.stringify({ text: fallbackText })}\n\n`);
+        }
+        if (parsed.usage) {
+          const pTok = Number(parsed.usage.prompt_tokens || 0);
+          const cTok = Number(parsed.usage.completion_tokens || 0);
+          const tTok = Number(parsed.usage.total_tokens || pTok + cTok);
+          usageData = { promptTokens: pTok, completionTokens: cTok, totalTokens: tTok };
+        }
+      } catch {}
+    }
+
+    if (!emittedAnyText) {
+      res.write(`data: ${JSON.stringify({ error: `Felo API [${targetModel}] returned an empty stream.` })}\n\n`);
+    } else if (usageData && usageData.totalTokens > 0) {
+      res.write(`data: ${JSON.stringify({ usage: usageData })}\n\n`);
+    }
+    res.write(`data: [DONE]\n\n`);
+    res.end();
+  } catch (err) {
+    const msg = err?.message || 'Felo API request failed.';
+    if (!res.headersSent) {
+      res.status(502).json({ error: msg });
+    } else {
+      res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+      res.write(`data: [DONE]\n\n`);
+      res.end();
+    }
+  }
+};
+
+// Felo API non-streaming generate handler (subq-savant-1.5)
+const handleFeloGenerate = async (req, res) => {
+  const { messages, model, systemInstruction } = req.body;
+  const feloKey = getFeloApiKey();
+
+  if (!feloKey) {
+    return res.status(503).json({
+      error: "FELO_API_KEY is not configured on the server yet. Add it in your server environment secrets to run subq-savant-1.5."
+    });
+  }
+
+  const targetModel = (typeof model === 'string' && /^subq-savant/i.test(model.trim()))
+    ? model.trim()
+    : 'subq-savant-1.5';
+  const endpoint = getFeloApiUrl();
+  const formattedMessages = formatOpenRouterMessages(messages, systemInstruction);
+
+  try {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${feloKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: targetModel,
+        messages: formattedMessages,
+        stream: false,
+        temperature: 0.7
+      })
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      return res.status(response.status >= 400 && response.status < 600 ? response.status : 502).json({
+        error: `Felo API [${targetModel}] (HTTP ${response.status}): ${errorText.slice(0, 200)}`
+      });
+    }
+
+    const data = await response.json();
+    const text = data.choices?.[0]?.message?.content || '';
+    if (!text) {
+      return res.status(502).json({ error: `Felo API [${targetModel}]: Empty response.` });
+    }
+    return res.json({ text, model: targetModel, provider: 'felo' });
+  } catch (err) {
+    return res.status(502).json({ error: err?.message || 'Felo API request failed.' });
+  }
+};
+
+// OpenRouter SSE Stream handler (dispatches Felo / Gemini / Groq directly by provider)
 const handleOpenRouterStream = async (req, res) => {
-  const { messages, model, systemInstruction, hasImages } = req.body;
+  const { messages, model, provider, systemInstruction, hasImages } = req.body;
+
+  if (isFeloRequest(model, provider)) {
+    return handleFeloStream(req, res);
+  }
+  if (isGroqRequest(model, provider)) {
+    return handleGroqStream(req, res);
+  }
+  if (isGeminiRequest(model, provider)) {
+    return handleGeminiStream(req, res);
+  }
+
   const keyPool = getOpenRouterKeyPool(req);
 
   // If no OpenRouter keys configured, try Gemini fallback
@@ -675,19 +1190,19 @@ const handleOpenRouterStream = async (req, res) => {
   }
 };
 
-// Fallback Gemini generate handler
+// Gemini generate handler
 const handleGeminiGenerate = async (req, res) => {
-  const { messages, model, systemInstruction } = req.body;
+  const { messages, model, systemInstruction, images } = req.body;
   const client = getGeminiClient(req);
 
   if (!client) {
     return res.status(500).json({ 
-      error: "No AI API key found. Please verify your API keys." 
+      error: "GEMINI_API_KEY is not configured on the server." 
     });
   }
 
   const modelCandidates = getGeminiModelCandidates(model);
-  const contents = formatGeminiContents(messages);
+  const contents = formatGeminiContents(messages, images);
 
   let systemInstructionText = systemInstruction || '';
   if (!systemInstructionText && Array.isArray(messages)) {
@@ -718,9 +1233,20 @@ const handleGeminiGenerate = async (req, res) => {
   res.status(500).json({ error: lastErr?.message || "Failed to generate response from Gemini models." });
 };
 
-// OpenRouter non-streaming generate handler with sequential 3-key failover across NVIDIA models
+// OpenRouter non-streaming generate handler (dispatches Felo / Gemini / Groq directly by provider)
 const handleOpenRouterGenerate = async (req, res) => {
-  const { messages, model, systemInstruction, hasImages } = req.body;
+  const { messages, model, provider, systemInstruction, hasImages } = req.body;
+
+  if (isFeloRequest(model, provider)) {
+    return handleFeloGenerate(req, res);
+  }
+  if (isGroqRequest(model, provider)) {
+    return handleGroqGenerate(req, res);
+  }
+  if (isGeminiRequest(model, provider)) {
+    return handleGeminiGenerate(req, res);
+  }
+
   const keyPool = getOpenRouterKeyPool(req);
 
   if (keyPool.length === 0) {
@@ -802,7 +1328,9 @@ const handleOpenRouterGenerate = async (req, res) => {
   res.status(500).json({ error: combinedMsg });
 };
 
-// Route mounting: OpenRouter primary with universal aliases
+// Route mounting: universal provider-dispatched endpoints
+app.post('/api/felo/stream', handleFeloStream);
+app.post('/api/felo/generate', handleFeloGenerate);
 app.post('/api/openrouter/stream', handleOpenRouterStream);
 app.post('/api/openrouter/generate', handleOpenRouterGenerate);
 app.post('/api/gemini/stream', handleOpenRouterStream);
@@ -964,15 +1492,22 @@ app.get('/api/config/public', (req, res) => {
 
 app.get('/api/health', (req, res) => {
   const openrouterPool = getOpenRouterKeyPool(req);
+  const groqPool = getGroqKeyPool();
+  const hasFeloKey = !!getFeloApiKey();
+  const hasGeminiKey = !!getGeminiApiKey();
   const nvidiaModels = getOpenRouterModelCandidates('ionic');
   res.json({ 
     status: 'ok', 
     turso: isTursoConfiguredServer(),
-    hasEngineKey: openrouterPool.length > 0 || !!getGeminiApiKey(),
-    engine: openrouterPool.length > 0 ? 'openrouter-nvidia' : 'gemini',
-    activeModel: nvidiaModels[0],
+    hasEngineKey: hasFeloKey || openrouterPool.length > 0 || groqPool.length > 0 || hasGeminiKey,
+    hasFeloKey,
+    hasGeminiKey,
+    hasGroqKey: groqPool.length > 0,
+    engine: hasFeloKey ? 'felo' : (openrouterPool.length > 0 ? 'openrouter-nvidia' : (groqPool.length > 0 ? 'groq' : 'gemini')),
+    activeModel: hasFeloKey ? 'subq-savant-1.5' : nvidiaModels[0],
     nvidiaModels,
     openrouterKeyCount: openrouterPool.length,
+    groqKeyCount: groqPool.length,
     hasSpaceshipKey: !!SPACESHIP_API_KEY
   });
 });

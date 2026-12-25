@@ -32,7 +32,19 @@ export type FileData = {
   content: string;
 };
 
+export type AIModelProvider = 'felo' | 'openrouter' | 'groq' | 'gemini';
+
 export type AIModel =
+  | 'subq-savant-1.5'
+  | 'gemini-3.5-flash'
+  | 'gemini-3.5-flash-lite'
+  | 'gemini-3.1-pro'
+  | 'gemini-3-flash'
+  | 'gemini-2.5-pro'
+  | 'gemini-2.5-flash'
+  | 'gemini-2.5-flash-lite'
+  | 'gpt-oss-120b'
+  | 'gpt-oss-20b'
   | 'glm-5.3'
   | 'nemotron-3-ultra'
   | 'nemotron-3.5-super-vl'
@@ -44,6 +56,7 @@ export type AIModel =
 export interface AIModelConfig {
   id: AIModel;
   name: string;
+  provider?: AIModelProvider;
   openrouterId: string;
   codename: string;
   badge: string;
